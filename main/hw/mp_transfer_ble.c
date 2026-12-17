@@ -13,6 +13,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
@@ -89,6 +90,36 @@ bool mp_ble_proto_parse_cmd(const char *raw, size_t len, mp_ble_cmd_t *out)
     return false;
 }
 
+void mp_ble_parse_ad_name(const uint8_t *ad, size_t len, char *out, size_t cap)
+{
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (!ad || len == 0u) return;
+    const uint8_t *best = NULL;
+    size_t best_len = 0u;
+    for (size_t i = 0u; i < len;) {
+        uint8_t n = ad[i];
+        if (n == 0u || i + 1u + (size_t)n > len) break;
+        uint8_t type = ad[i + 1u];
+        if ((type == 0x08u && !best) || type == 0x09u) {
+            best = ad + i + 2u;
+            best_len = (size_t)(n - 1u);
+            if (type == 0x09u) break;
+        }
+        i += (size_t)n + 1u;
+    }
+    if (!best || best_len == 0u) return;
+    size_t w = 0u;
+    for (size_t i = 0u; i < best_len && w + 1u < cap; ++i) {
+        uint8_t ch = best[i];
+        if (ch < 0x20u || ch == 0x7Fu) ch = (uint8_t)' ';
+        if (w == 0u && ch == (uint8_t)' ') continue;
+        out[w++] = (char)ch;
+    }
+    while (w > 0u && out[w - 1u] == ' ') --w;
+    out[w] = '\0';
+}
+
 #if defined(ESP_PLATFORM) && defined(CONFIG_BT_NIMBLE_ENABLED)
 
 /* 4D500001-504F-434B-4554-5452414E5346 (little-endian) */
@@ -128,7 +159,17 @@ static TaskHandle_t s_pump_task = NULL;
 static mp_ble_cmd_t s_pending_cmd;
 static bool s_has_pending_cmd = false;
 
+#if defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER)
+#define MP_BLE_SCAN_CAP      32u
+#define MP_BLE_SCAN_STALE_MS 15000u
+static mp_ble_peer_t *s_scan_cache = NULL;
+static uint32_t s_scan_seq = 0u;
+static _Atomic bool s_scan_wanted = false;
+static bool s_scan_active = false;
+#endif
+
 static int ble_gap_event_cb(struct ble_gap_event *event, void *arg);
+static void ble_scan_update_locked_check(void);
 
 static bool ble_notify_bytes(uint16_t attr_handle, const uint8_t *data, size_t len)
 {
@@ -160,6 +201,43 @@ static void ble_notify_ctl_str(const char *txt)
 {
     if (!txt) return;
     (void)ble_notify_bytes(s_ctl_val_handle, (const uint8_t *)txt, strlen(txt));
+}
+
+static void ble_scan_update_locked_check(void)
+{
+#if defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER)
+    if (!s_nimble_inited) return;
+    portENTER_CRITICAL(&s_ble_mux);
+    bool connected = (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
+    portEXIT_CRITICAL(&s_ble_mux);
+    bool want = s_hs_synced && atomic_load_explicit(&s_scan_wanted, memory_order_acquire) && !connected;
+    if (!want) {
+        if (ble_gap_disc_active()) (void)ble_gap_disc_cancel();
+        portENTER_CRITICAL(&s_ble_mux);
+        s_scan_active = false;
+        portEXIT_CRITICAL(&s_ble_mux);
+        return;
+    }
+    if (ble_gap_disc_active()) {
+        portENTER_CRITICAL(&s_ble_mux);
+        s_scan_active = true;
+        portEXIT_CRITICAL(&s_ble_mux);
+        return;
+    }
+    struct ble_gap_disc_params p = {0};
+    p.passive = 0;
+    p.filter_duplicates = 0;
+    /* Bounded 60 ms window / 100 ms interval (matching signal-lab RF budget). */
+    p.itvl = 160;
+    p.window = 96;
+    int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &p, ble_gap_event_cb, NULL);
+    portENTER_CRITICAL(&s_ble_mux);
+    s_scan_active = (rc == 0 || rc == BLE_HS_EALREADY);
+    portEXIT_CRITICAL(&s_ble_mux);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        ESP_LOGW(TAG, "ble_gap_disc rc=%d", rc);
+    }
+#endif
 }
 
 static void ble_start_advertising_locked_check(void)
@@ -420,6 +498,7 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
             portEXIT_CRITICAL(&s_ble_mux);
             ESP_LOGW(TAG, "BLE client connected (handle=%u, mtu=%u)",
                      (unsigned)event->connect.conn_handle, (unsigned)mtu);
+            ble_scan_update_locked_check();
         } else {
             portENTER_CRITICAL(&s_ble_mux);
             s_ble_st.advertising = false;
@@ -439,6 +518,7 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
         s_ble_st.mtu = 23u;
         portEXIT_CRITICAL(&s_ble_mux);
         ble_start_advertising_locked_check();
+        ble_scan_update_locked_check();
         return 0;
 
     case BLE_GAP_EVENT_MTU:
@@ -462,6 +542,73 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
         ble_start_advertising_locked_check();
         return 0;
 
+#if defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER)
+    case BLE_GAP_EVENT_DISC: {
+        const struct ble_gap_disc_desc *d = &event->disc;
+        char name[33];
+        mp_ble_parse_ad_name(d->data, d->length_data, name, sizeof(name));
+        uint8_t addr[6];
+        for (size_t i = 0u; i < 6u; ++i) addr[i] = d->addr.val[5u - i];
+        uint8_t atype = (uint8_t)(d->addr.type & 1u);
+        bool conn_adv = (d->event_type == BLE_HCI_ADV_RPT_EVTYPE_ADV_IND ||
+                         d->event_type == BLE_HCI_ADV_RPT_EVTYPE_DIR_IND);
+        uint32_t now_ms = (uint32_t)((uint64_t)esp_timer_get_time() / 1000ULL);
+        if (now_ms == 0u) now_ms = 1u;
+
+        portENTER_CRITICAL(&s_ble_mux);
+        if (s_scan_cache) {
+            size_t slot = MP_BLE_SCAN_CAP;
+            size_t empty = MP_BLE_SCAN_CAP;
+            size_t oldest = 0u;
+            uint32_t oldest_age = 0u;
+            for (size_t i = 0u; i < MP_BLE_SCAN_CAP; ++i) {
+                if (s_scan_cache[i].last_seen_ms == 0u) {
+                    if (empty == MP_BLE_SCAN_CAP) empty = i;
+                    continue;
+                }
+                if (s_scan_cache[i].addr_type == atype &&
+                    memcmp(s_scan_cache[i].addr, addr, 6u) == 0) {
+                    slot = i;
+                    break;
+                }
+                uint32_t age = now_ms - s_scan_cache[i].last_seen_ms;
+                if (age >= oldest_age) {
+                    oldest_age = age;
+                    oldest = i;
+                }
+            }
+            bool matched = (slot < MP_BLE_SCAN_CAP);
+            if (!matched) slot = (empty < MP_BLE_SCAN_CAP) ? empty : oldest;
+            mp_ble_peer_t *e = &s_scan_cache[slot];
+            if (!matched) {
+                memset(e, 0, sizeof(*e));
+                memcpy(e->addr, addr, 6u);
+                e->addr_type = atype;
+                e->connectable = conn_adv;
+            } else {
+                e->connectable = e->connectable || conn_adv;
+            }
+            if (name[0] != '\0') {
+                memcpy(e->name, name, sizeof(e->name));
+                e->name[sizeof(e->name) - 1u] = '\0';
+            }
+            e->rssi = d->rssi;
+            e->last_seen_ms = now_ms;
+            s_scan_seq++;
+            if (s_scan_seq == 0u) s_scan_seq = 1u;
+        }
+        portEXIT_CRITICAL(&s_ble_mux);
+        return 0;
+    }
+
+    case BLE_GAP_EVENT_DISC_COMPLETE:
+        portENTER_CRITICAL(&s_ble_mux);
+        s_scan_active = false;
+        portEXIT_CRITICAL(&s_ble_mux);
+        ble_scan_update_locked_check();
+        return 0;
+#endif
+
     default:
         return 0;
     }
@@ -477,6 +624,7 @@ static void ble_on_sync(void)
     if (s_hs_synced) {
         ESP_LOGW(TAG, "NimBLE synced (addr_type=%u)", (unsigned)s_own_addr_type);
         ble_start_advertising_locked_check();
+        ble_scan_update_locked_check();
     }
 }
 
@@ -484,6 +632,11 @@ static void ble_on_reset(int reason)
 {
     ESP_LOGW(TAG, "NimBLE reset reason=%d", reason);
     s_hs_synced = false;
+#if defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER)
+    portENTER_CRITICAL(&s_ble_mux);
+    s_scan_active = false;
+    portEXIT_CRITICAL(&s_ble_mux);
+#endif
 }
 
 static void ble_host_task(void *param)
@@ -567,6 +720,97 @@ void mp_transfer_ble_get_status(mp_transfer_ble_status_t *out)
     portEXIT_CRITICAL(&s_ble_mux);
 }
 
+bool mp_ble_scan_supported(void)
+{
+#if defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER)
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool mp_ble_scan_start(void)
+{
+#if defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER)
+    portENTER_CRITICAL(&s_ble_mux);
+    bool have_cache = (s_scan_cache != NULL);
+    portEXIT_CRITICAL(&s_ble_mux);
+    if (!have_cache) {
+        mp_ble_peer_t *buf = (mp_ble_peer_t *)heap_caps_calloc(
+            MP_BLE_SCAN_CAP, sizeof(mp_ble_peer_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!buf) return false;
+        portENTER_CRITICAL(&s_ble_mux);
+        if (!s_scan_cache) {
+            s_scan_cache = buf;
+            buf = NULL;
+        }
+        portEXIT_CRITICAL(&s_ble_mux);
+        if (buf) free(buf);
+    }
+    atomic_store_explicit(&s_scan_wanted, true, memory_order_release);
+    if (!ble_ensure_inited()) return false;
+    if (s_hs_synced) ble_scan_update_locked_check();
+    return true;
+#else
+    return false;
+#endif
+}
+
+void mp_ble_scan_stop(void)
+{
+#if defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER)
+    atomic_store_explicit(&s_scan_wanted, false, memory_order_release);
+    if (s_nimble_inited && ble_gap_disc_active()) {
+        (void)ble_gap_disc_cancel();
+    }
+    portENTER_CRITICAL(&s_ble_mux);
+    s_scan_active = false;
+    portEXIT_CRITICAL(&s_ble_mux);
+#endif
+}
+
+size_t mp_ble_scan_copy(mp_ble_peer_t *out, size_t cap, uint32_t *out_seq, bool *out_active)
+{
+#if defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER)
+    uint32_t now_ms = (uint32_t)((uint64_t)esp_timer_get_time() / 1000ULL);
+    if (now_ms == 0u) now_ms = 1u;
+    uint8_t order[MP_BLE_SCAN_CAP];
+    size_t live = 0u;
+
+    portENTER_CRITICAL(&s_ble_mux);
+    uint32_t seq = s_scan_seq;
+    bool active = s_scan_active;
+    if (s_scan_cache) {
+        for (size_t i = 0u; i < MP_BLE_SCAN_CAP; ++i) {
+            uint32_t ts = s_scan_cache[i].last_seen_ms;
+            if (ts == 0u || (now_ms - ts) > MP_BLE_SCAN_STALE_MS) continue;
+            size_t pos = live++;
+            int8_t rssi = s_scan_cache[i].rssi;
+            while (pos > 0u && s_scan_cache[order[pos - 1u]].rssi < rssi) {
+                order[pos] = order[pos - 1u];
+                --pos;
+            }
+            order[pos] = (uint8_t)i;
+        }
+    }
+    size_t take = (out && cap > 0u) ? ((live < cap) ? live : cap) : 0u;
+    for (size_t i = 0u; i < take; ++i) {
+        out[i] = s_scan_cache[order[i]];
+    }
+    portEXIT_CRITICAL(&s_ble_mux);
+
+    if (out_seq) *out_seq = seq;
+    if (out_active) *out_active = active;
+    return take;
+#else
+    (void)out;
+    (void)cap;
+    if (out_seq) *out_seq = 0u;
+    if (out_active) *out_active = false;
+    return 0u;
+#endif
+}
+
 #else /* Host simulator or BT-disabled stub */
 
 static mp_transfer_ble_status_t s_sim_ble = {
@@ -591,5 +835,32 @@ void mp_transfer_ble_stop(void)
 void mp_transfer_ble_get_status(mp_transfer_ble_status_t *out)
 {
     if (out) *out = s_sim_ble;
+}
+
+static bool s_sim_ble_scan = false;
+
+bool mp_ble_scan_supported(void)
+{
+    return true;
+}
+
+bool mp_ble_scan_start(void)
+{
+    s_sim_ble_scan = true;
+    return true;
+}
+
+void mp_ble_scan_stop(void)
+{
+    s_sim_ble_scan = false;
+}
+
+size_t mp_ble_scan_copy(mp_ble_peer_t *out, size_t cap, uint32_t *out_seq, bool *out_active)
+{
+    (void)out;
+    (void)cap;
+    if (out_seq) *out_seq = 0u;
+    if (out_active) *out_active = s_sim_ble_scan;
+    return 0u;
 }
 #endif

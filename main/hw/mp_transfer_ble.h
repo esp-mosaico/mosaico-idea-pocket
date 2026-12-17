@@ -49,13 +49,29 @@ typedef struct {
 
 typedef void (*mp_transfer_ble_echo_del_cb_t)(int slot);
 
+typedef struct {
+    char name[33];
+    uint8_t addr[6];   /* big-endian display order */
+    int8_t rssi;
+    uint8_t addr_type; /* 0 = public, 1 = random */
+    bool connectable;
+    uint32_t last_seen_ms;
+} mp_ble_peer_t;
+
 void mp_transfer_ble_set_echo_delete_cb(mp_transfer_ble_echo_del_cb_t cb);
 bool mp_transfer_ble_start(void);
 void mp_transfer_ble_stop(void);
 void mp_transfer_ble_get_status(mp_transfer_ble_status_t *out);
 
-/* Pure protocol parser shared by ESP32-S31 GATT handler and Host ASan/UBSan tests */
+/* On-demand bounded BLE Observer scan sharing the NimBLE host on Core 0. */
+bool mp_ble_scan_supported(void);
+bool mp_ble_scan_start(void);
+void mp_ble_scan_stop(void);
+size_t mp_ble_scan_copy(mp_ble_peer_t *out, size_t cap, uint32_t *out_seq, bool *out_active);
+
+/* Pure protocol & AD parsers shared by ESP32-S31 and Host ASan/UBSan tests */
 bool mp_ble_proto_parse_cmd(const char *raw, size_t len, mp_ble_cmd_t *out);
+void mp_ble_parse_ad_name(const uint8_t *ad, size_t len, char *out, size_t cap);
 
 #ifdef __cplusplus
 }

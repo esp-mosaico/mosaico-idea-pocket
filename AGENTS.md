@@ -24,7 +24,7 @@ Read only the relevant reference.
 - `main/mcp/`: Seven product MCP tools with on-demand app actions, read-only stock queries and request-scoped camera vision. System tools come from the framework.
 - `main/apps/`: 38 apps (36 built-in + 2 component apps `cube` & `supercar`) grouped strictly by UI category (`system/`, `core/`, `desk/`, `tools/`, `games/`, `focus/`, `music/`).
 - `assets/`: 3 product asset packs (`fortune_pack.bin` `1,893,784 B`, `orbit_hello.bin` `189,534 B`, `vibe_icons.bin` `155,240 B`; `2,238,558 B` / `~2.14 MiB` raw total; `product_assets` partition `0xd10000` is `3,080,192 B` total, hard product budget `2,621,440 B`).
-- `tools/build_patches/` + `tools/cmake/build_patches.cmake`: Build-time private patches emitted into `${CMAKE_BINARY_DIR}` (never modify shared ESP-IDF or `esp-mosaico-framework` in place).
+- `tools/build_patches/` + `tools/cmake/build_patches.cmake`: Build-time private patches emitted into `${CMAKE_BINARY_DIR}` (keep shared ESP-IDF untouched; for `esp-mosaico-framework`, prefer build-private patches for Pocket-only workarounds, or add a clean opt-in extension + unit test in the framework when a shared gate/interface blocks a real capability).
 - `build_esp32s31/`, `build_sim/`, `managed_components/`: Incremental build caches — **keep for fast rebuilds** (already excluded by `.ignore`).
 
 ## 2. 38-App File & Symbol Lookup Table
@@ -114,4 +114,4 @@ Run `tools/pocket.py` from the project root (Python 3 on macOS/Linux). Use `-j N
 - **Budgets**: `firmware_flash <= 7,340,032 B`, `internal_ram <= 294,912 B`, `asset_flash <= 2,621,440 B`. Keep all temporary decode/network/media buffers in **PSRAM** (`MALLOC_CAP_SPIRAM`) and free on app exit (`0 B` persistent internal SRAM).
 - **Large media**: Pack images/sprites/audio into `product_assets` (`assets/*.bin`) and decode on demand with ESP32-S31 silicon Mask ROM `tjpgd` (`esp32s31/rom/tjpgd.h`) instead of embedding C byte arrays in `main_app`.
 - **NVS compatibility**: Never reorder or delete fields in `mp_store_t` or `mp_app_id_t` enums; append new prefs at the end of `mp_store_t`.
-- **Never** run raw `idf.py flash/erase-flash` (blocked by `idf_ext.py` to protect retained Recovery). Never edit shared ESP-IDF or `esp-mosaico-framework` files in place.
+- **Never** run raw `idf.py flash/erase-flash` (blocked by `idf_ext.py` to protect retained Recovery). Keep shared ESP-IDF untouched; when an `esp-mosaico-framework` gate or interface blocks a real product feature (e.g., BLE Observer scanning), update the framework cleanly with an explicit opt-in profile and matching test rather than leaving the feature disabled.

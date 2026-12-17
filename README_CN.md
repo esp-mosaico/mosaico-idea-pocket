@@ -326,7 +326,7 @@ python3 tools/pocket.py flash
 | 相机 AI 识图 | 请求级小智 `explain_url`（HTTPS） | 仅在用户主动触发或调用工具时上传单帧 JPEG；已拦截 `localhost`、`*.local`、IPv6 字面量及私网/回环/链路本地 IPv4 字面量。 |
 | 留声相册互传 | 本地 Wi-Fi HTTP（`:8088`）、本机临时 WPA2-PSK 热点或 BLE 5.0 GATT | **仅限本地直连**（不经云端中转），必须在本机确认开启，已禁用远程 MCP 自动拉起。**当前 BLE GATT 传输未启用配对认证与加密**，详见 [`SECURITY.md`](./SECURITY.md)。 |
 
-- **传感器与射频边界**：**信号雷达**通过构建期私有补丁（`tools/build_patches/patch_wifi_scan_tap.py`）采集框架扫描返回的真实 Wi-Fi 记录（SSID、BSSID、RSSI、信道与加密状态）。因单天线硬件无法测量射频到达角（AoA），目标方位角采用 BSSID/SSID 确定性哈希，距离按对数路径损耗从 RSSI 估算并显式标注 `RSSI 估算`。BLE 扫描不可用，因为框架 `verify_sdkconfig.py` 禁止启用 `CONFIG_BT_NIMBLE_ROLE_OBSERVER`（NimBLE 仅限外设传输模式）。**环境监测**、**声波**与**调音**仅展示真实麦克风 DSP 数据，无输入时保持空闲/归零状态。
+- **传感器与射频边界**：**信号雷达**通过构建期私有补丁（`tools/build_patches/patch_wifi_scan_tap.py`）采集框架扫描返回的真实 Wi-Fi 记录（SSID、BSSID、RSSI、信道与加密状态），并支持按需开启真实 BLE Observer 扫描（`ble_gap_disc`，60 ms / 100 ms 受控占空比，与传输服务复用 Core 0 上的 NimBLE 协议栈，并在 GATT 文件传输连接期间自动暂停）。因单天线硬件无法测量射频到达角（AoA），目标方位角采用 BSSID/MAC 确定性哈希，距离按对数路径损耗从 RSSI 估算并显式标注 `RSSI 估算`。频谱页仅绘制 Wi-Fi 1–13 信道（BLE 广播在 37/38/39 信道跳频且不提供单包信道元数据）。**环境监测**、**声波**与**调音**仅展示真实麦克风 DSP 数据，无输入时保持空闲/归零状态。
 - **第三方免费接口条款**：上述公网 IP 定位、Open-Meteo、Flightradar24、`adsb.fi`、B 站及行情接口均由独立第三方运营，可能存在频率限制或非商业使用条款，详见 [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md)。
 - **非投资建议**：股市行情、分时图及天气数据仅供信息展示参考，不构成任何投资、理财或专业建议。
 - **仅供娱乐**：**每日灵签**（关帝百签、塔罗、占星问卜、答案之书、筊杯）与**小决定**基于预设文化文案与本地随机算法生成，仅供休闲娱乐与文化体验，不具备预测功能，亦不构成任何现实决策建议。

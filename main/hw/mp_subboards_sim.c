@@ -143,6 +143,7 @@ void mp_hw_deinit(void)
     mp_weather_net_stop();
     mp_radar_net_stop();
     mp_transfer_http_stop();
+    mp_ble_scan_stop();
     mp_transfer_ble_stop();
     mp_storage_deinit();
     free(s_photos);

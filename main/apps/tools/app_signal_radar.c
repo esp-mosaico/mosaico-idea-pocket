@@ -27,6 +27,7 @@
 #include "mp_audio.h"
 #include "mp_font.h"
 #include "mp_hw_bridge.h"
+#include "mp_transfer_ble.h"
 #include "mp_icons.h"
 #include "mp_theme.h"
 #include "mp_ui.h"
@@ -137,7 +138,10 @@ typedef struct {
 
 typedef struct {
     mp_wifi_ap_rich_t ap;
-    char key[20];       /* BSSID hex or truncated SSID for stable identity */
+    bool is_ble;
+    uint8_t addr_type;  /* 0 = public, 1 = random (BLE) */
+    bool connectable;   /* ADV_IND / DIR_IND (BLE) */
+    char key[20];       /* BSSID/MAC hex or truncated SSID for stable identity */
     char mac_suf[8];    /* ":AA:BB" when has_bssid, else empty */
     uint8_t stars;      /* 1..7 deterministic orb badge */
     float phase_seed;
@@ -158,8 +162,10 @@ typedef struct {
     bool north_up;           /* false=Heading-Up (rotating), true=North-Up */
     bool scan_requested;
     bool has_scan_result;
+    bool ble_active;
     uint32_t scan_seq;
     uint32_t last_scan_req_ms;
+    uint32_t last_ble_poll_ms;
 
     /* Live compass heading & radar sweep */
     float heading_deg;       /* smoothed active heading */
@@ -283,13 +289,13 @@ static uint32_t sh_fnv1a(const void *data, size_t len)
 
 static uint8_t sh_active_count(const signal_state_t *st)
 {
-    if (st->mode != SH_MODE_WIFI) return 0u;
     return (st->count <= SH_NODE_MAX) ? st->count : (uint8_t)SH_NODE_MAX;
 }
 
 static const char *sh_node_name(const sh_real_node_t *rn, bool en)
 {
     if (rn->ap.ssid[0] != '\0') return rn->ap.ssid;
+    if (rn->is_ble) return en ? "BLE Device" : "未命名 BLE";
     return en ? "<Hidden>" : "<隐藏网络>";
 }
 
@@ -339,9 +345,120 @@ static void sh_request_scan(mp_ctx_t *ctx, signal_state_t *st)
 {
     st->last_scan_req_ms = st->elapsed_ms ? st->elapsed_ms : 1u;
     st->scan_requested = true;
-    if (ctx && ctx->wifi_scan_start) {
+    if (st->mode == SH_MODE_BLE) {
+        st->last_ble_poll_ms = 0u;
+        st->ble_active = mp_ble_scan_start();
+    } else if (ctx && ctx->wifi_scan_start) {
         ctx->wifi_scan_start(ctx);
     }
+}
+
+static void sh_poll_ble_scan(signal_state_t *st)
+{
+    mp_ble_peer_t peers[SH_NODE_MAX];
+    uint32_t seq = st->scan_seq;
+    bool active = false;
+    size_t n = mp_ble_scan_copy(peers, SH_NODE_MAX, &seq, &active);
+    st->ble_active = active;
+    if (n > SH_NODE_MAX) n = SH_NODE_MAX;
+    bool periodic = (st->last_ble_poll_ms == 0u) ||
+                    ((st->elapsed_ms - st->last_ble_poll_ms) >= 2000u);
+    if (seq == st->scan_seq && !(n > 0u && !st->has_scan_result) && !periodic) return;
+    st->last_ble_poll_ms = st->elapsed_ms ? st->elapsed_ms : 1u;
+    if (seq == st->scan_seq && n == 0u && st->count == 0u) return;
+
+    char old_keys[SH_NODE_MAX][20];
+    float old_ema[SH_NODE_MAX];
+    float old_echo[SH_NODE_MAX];
+    float old_rel[SH_NODE_MAX];
+    uint8_t old_n = (st->count <= SH_NODE_MAX) ? st->count : (uint8_t)SH_NODE_MAX;
+    for (uint8_t i = 0u; i < old_n; ++i) {
+        memcpy(old_keys[i], st->nodes[i].key, sizeof(old_keys[i]));
+        old_ema[i] = st->nodes[i].dyn.rssi_ema;
+        old_echo[i] = st->nodes[i].dyn.echo_t;
+        old_rel[i] = st->nodes[i].dyn.prev_rel_rad;
+    }
+
+    st->scan_seq = seq;
+    if (n > 0u || seq != 0u) st->has_scan_result = true;
+    st->count = (uint8_t)n;
+    for (size_t i = 0u; i < n; ++i) {
+        sh_real_node_t *rn = &st->nodes[i];
+        memset(rn, 0, sizeof(*rn));
+        rn->is_ble = true;
+        rn->addr_type = peers[i].addr_type;
+        rn->connectable = peers[i].connectable;
+        memcpy(rn->ap.ssid, peers[i].name, sizeof(rn->ap.ssid));
+        rn->ap.ssid[32] = '\0';
+        memcpy(rn->ap.bssid, peers[i].addr, 6u);
+        rn->ap.has_bssid = true;
+        rn->ap.rssi = peers[i].rssi;
+        snprintf(rn->key, sizeof(rn->key), "B%u:%02X%02X%02X%02X%02X%02X",
+                 (unsigned)(peers[i].addr_type & 1u),
+                 peers[i].addr[0], peers[i].addr[1], peers[i].addr[2],
+                 peers[i].addr[3], peers[i].addr[4], peers[i].addr[5]);
+        snprintf(rn->mac_suf, sizeof(rn->mac_suf), ":%02X:%02X",
+                 peers[i].addr[4], peers[i].addr[5]);
+        uint32_t h = sh_fnv1a(peers[i].addr, 6u) ^ ((uint32_t)(peers[i].addr_type & 1u) * 0x9E3779B9u);
+        rn->stars = (uint8_t)(1u + (h % SH_ORB_SLOTS));
+        rn->phase_seed = (float)(h & 0x3FFu) * 0.0061f;
+        float raw = mp_clampf((float)peers[i].rssi, -100.0f, -20.0f);
+        rn->dyn.rssi_raw = raw;
+        rn->dyn.rssi_ema = raw;
+        rn->dyn.bearing_deg = (float)(h % 3600u) * 0.1f;
+        rn->dyn.dist_m = sh_rssi_to_dist_m(raw);
+        for (uint8_t j = 0u; j < old_n; ++j) {
+            if (strcmp(old_keys[j], rn->key) == 0) {
+                rn->dyn.rssi_ema = old_ema[j];
+                rn->dyn.echo_t = old_echo[j];
+                rn->dyn.prev_rel_rad = old_rel[j];
+                break;
+            }
+        }
+    }
+
+    if (n == 0u) {
+        sh_select_node(st, 0xFFu);
+    } else if (st->selected_key[0] != '\0') {
+        bool found = false;
+        for (uint8_t i = 0u; i < (uint8_t)n; ++i) {
+            if (strcmp(st->nodes[i].key, st->selected_key) == 0) {
+                sh_select_node(st, i);
+                found = true;
+                break;
+            }
+        }
+        if (!found) sh_select_node(st, 0u);
+    } else {
+        sh_select_node(st, 0u);
+    }
+}
+
+static void sh_poll_wifi_scan(mp_ctx_t *ctx, signal_state_t *st);
+static void sh_haptic(mp_ctx_t *ctx, mp_haptic_t pat);
+static void sh_sfx(mp_ctx_t *ctx, mp_sfx_t sfx);
+
+static void sh_set_mode(mp_ctx_t *ctx, signal_state_t *st, uint8_t new_mode)
+{
+    if (st->mode == new_mode) return;
+    if (st->mode == SH_MODE_BLE) {
+        mp_ble_scan_stop();
+        st->ble_active = false;
+    }
+    st->mode = new_mode;
+    st->count = 0u;
+    st->scan_seq = 0u;
+    st->has_scan_result = false;
+    st->scan_requested = false;
+    st->last_ble_poll_ms = 0u;
+    st->list_scroll = 0;
+    st->spec_peak_init = false;
+    sh_select_node(st, 0xFFu);
+    sh_request_scan(ctx, st);
+    if (new_mode == SH_MODE_BLE) sh_poll_ble_scan(st);
+    else sh_poll_wifi_scan(ctx, st);
+    sh_sfx(ctx, MP_SFX_SWITCH);
+    sh_haptic(ctx, MP_HAPTIC_CLICK);
 }
 
 static void sh_poll_wifi_scan(mp_ctx_t *ctx, signal_state_t *st)
@@ -463,7 +580,7 @@ static void sh_update_nodes(signal_state_t *st, float dt, bool init_ema)
         }
     }
 
-    if (!init_ema && st->mode == SH_MODE_WIFI) {
+    if (!init_ema) {
         float disp_h = sh_disp_heading(st);
         for (uint8_t i = 0u; i < n; ++i) {
             sh_node_dyn_t *nd = &st->nodes[i].dyn;
@@ -869,14 +986,6 @@ static void sh_trigger_capture(mp_ctx_t *ctx, signal_state_t *st)
 
     if (st->resonance_active) {
         if (st->resonance_ms >= 600u) sh_reset_hunt(ctx, st);
-        return;
-    }
-
-    if (st->mode != SH_MODE_WIFI) {
-        st->mode = SH_MODE_WIFI;
-        sh_request_scan(ctx, st);
-        sh_sfx(ctx, MP_SFX_SWITCH);
-        sh_haptic(ctx, MP_HAPTIC_CLICK);
         return;
     }
 
@@ -1359,8 +1468,14 @@ static void sh_render_tab_radar(mp_ctx_t *ctx, const signal_state_t *st, mp_canv
     }
 
     if (cnt == 0u) {
+        bool ble_timed_out = !is_wifi && st->scan_requested &&
+                             (st->elapsed_ms - st->last_scan_req_ms) >= 4000u;
         const char *scope_msg = !is_wifi
-            ? (en ? "BLE scan off" : "BLE 扫描不可用")
+            ? (!mp_ble_scan_supported()
+                   ? (en ? "BLE scan off" : "BLE 扫描不可用")
+                   : ((st->has_scan_result || ble_timed_out)
+                          ? (en ? "No BLE found" : "未发现 BLE 设备")
+                          : (en ? "Scanning BLE..." : "正在扫描 BLE...")))
             : (st->has_scan_result ? (en ? "No AP found" : "未发现热点")
                                    : (en ? "Scanning..." : "正在扫描..."));
         mp_font_draw_aligned(fb, MP_FONT_SM, SH_RADAR_CX - 90, SH_RADAR_CY + 24, 180,
@@ -1398,11 +1513,17 @@ static void sh_render_tab_radar(mp_ctx_t *ctx, const signal_state_t *st, mp_canv
     mp_gfx_stroke_round_rect(fb, 20, SH_STRIP_Y, 440, SH_STRIP_H, 10, 1, SH_C_HAIRLINE, 255u);
 
     if (!has_sel) {
+        bool ble_timed_out = !is_wifi && st->scan_requested &&
+                             (st->elapsed_ms - st->last_scan_req_ms) >= 4000u;
         const char *st_title = !is_wifi
-            ? (en ? "BLE scan unavailable" : "BLE 扫描受固件限制")
+            ? (en ? "BLE Scanner" : "BLE 扫描")
             : (en ? "Wi-Fi Scanner" : "Wi-Fi 扫描");
         const char *st_sub = !is_wifi
-            ? (en ? "Peripheral-only NimBLE config" : "仅启用外设传输模式")
+            ? (!mp_ble_scan_supported()
+                   ? (en ? "BLE observer disabled" : "BLE 扫描不可用")
+                   : ((st->has_scan_result || ble_timed_out)
+                          ? (en ? "Tap SCAN to refresh" : "点击下方重新扫描")
+                          : (en ? "Scanning nearby beacons..." : "正在扫描附近蓝牙设备...")))
             : (st->has_scan_result ? (en ? "Tap SCAN to refresh" : "点击下方重新扫描")
                                    : (en ? "Waiting for real scan..." : "等待实时扫描结果..."));
         mp_font_draw_aligned(fb, MP_FONT_BODY, 34, SH_STRIP_Y + 6, 412, MP_ALIGN_LEFT,
@@ -1420,8 +1541,13 @@ static void sh_render_tab_radar(mp_ctx_t *ctx, const signal_state_t *st, mp_canv
         char ch_s[16];
         char meta_s[96];
         sh_fmt_dist_m(dist_s, sizeof(dist_s), sd->dist_m);
-        if (sm->ap.channel > 0u) snprintf(ch_s, sizeof(ch_s), "CH %u", (unsigned)sm->ap.channel);
-        else snprintf(ch_s, sizeof(ch_s), "CH --");
+        if (sm->is_ble) {
+            snprintf(ch_s, sizeof(ch_s), "%s", sm->addr_type ? "RND" : "PUB");
+        } else if (sm->ap.channel > 0u) {
+            snprintf(ch_s, sizeof(ch_s), "CH %u", (unsigned)sm->ap.channel);
+        } else {
+            snprintf(ch_s, sizeof(ch_s), "CH --");
+        }
         const char *id_part = sm->mac_suf[0] ? sm->mac_suf : (sm->ap.secured ? "SEC" : "OPEN");
         if (en) {
             snprintf(meta_s, sizeof(meta_s), "%s · %.8s · ~%.10s EST", ch_s, id_part, dist_s);
@@ -1487,12 +1613,7 @@ static void sh_render_tab_radar(mp_ctx_t *ctx, const signal_state_t *st, mp_canv
     uint16_t cta_fg;
     uint16_t cta_bd;
 
-    if (!is_wifi) {
-        cta_lbl = "Wi-Fi";
-        cta_bg = mp_rgb565(0x143321u);
-        cta_fg = SH_C_PHOSPHOR;
-        cta_bd = SH_C_PHOSPHOR_SOFT;
-    } else if (!has_sel) {
+    if (!has_sel) {
         cta_lbl = en ? "SCAN" : "扫描";
         cta_bg = mp_rgb565(0x143321u);
         cta_fg = SH_C_INK;
@@ -1693,10 +1814,10 @@ static void sh_render_tab_spectrum(mp_ctx_t *ctx, const signal_state_t *st, mp_c
 
     if (st->mode == SH_MODE_BLE) {
         mp_font_draw_aligned(fb, MP_FONT_SM, gx0, gy0 + 82, gw, MP_ALIGN_CENTER,
-                             en ? "BLE scan unavailable" : "BLE 扫描不可用",
+                             en ? "BLE hops CH 37/38/39" : "BLE 跳频广播 (37/38/39)",
                              SH_C_TEXT_SEC, 240u);
         mp_font_draw_aligned(fb, MP_FONT_SM, gx0, gy0 + 108, gw, MP_ALIGN_CENTER,
-                             en ? "Peripheral-only firmware" : "仅启用外设传输模式",
+                             en ? "View RSSI in Radar / List" : "无单信道数据 · 请看雷达/档案",
                              SH_C_TEXT_DIM, 230u);
     } else if (ch_cnt == 0u) {
         mp_font_draw_aligned(fb, MP_FONT_SM, gx0, gy0 + 92, gw, MP_ALIGN_CENTER,
@@ -1830,16 +1951,17 @@ static void sh_render_tab_dossier(mp_ctx_t *ctx, const signal_state_t *st, mp_ca
     int scroll = mp_clampi((int)st->list_scroll, 0, max_scroll);
 
     if (cnt == 0u) {
+        bool ble_timed_out = !is_wifi && st->scan_requested &&
+                             (st->elapsed_ms - st->last_scan_req_ms) >= 4000u;
         const char *msg = !is_wifi
-            ? (en ? "BLE scan unavailable" : "BLE 扫描受固件限制")
+            ? (!mp_ble_scan_supported()
+                   ? (en ? "BLE scan unavailable" : "BLE 扫描不可用")
+                   : ((st->has_scan_result || ble_timed_out)
+                          ? (en ? "No BLE device found" : "未发现 BLE 设备")
+                          : (en ? "Scanning BLE..." : "正在扫描 BLE...")))
             : (st->has_scan_result ? (en ? "No Wi-Fi AP found" : "未发现 Wi-Fi 热点")
                                    : (en ? "Scanning Wi-Fi..." : "正在扫描 Wi-Fi..."));
         mp_font_draw_aligned(fb, MP_FONT_SM, 24, 218, 432, MP_ALIGN_CENTER, msg, SH_C_TEXT_SEC, 255u);
-        if (!is_wifi) {
-            mp_font_draw_aligned(fb, MP_FONT_SM, 24, 246, 432, MP_ALIGN_CENTER,
-                                 en ? "Peripheral-only NimBLE config" : "仅启用外设传输模式",
-                                 SH_C_TEXT_DIM, 235u);
-        }
         fb->clip = saved_clip;
         sh_draw_bottom_nav(fb, st->tab, en);
         return;
@@ -1873,8 +1995,13 @@ static void sh_render_tab_dossier(mp_ctx_t *ctx, const signal_state_t *st, mp_ca
         char ch_s[12];
         char sub_s[96];
         sh_fmt_dist_m(dist_s, sizeof(dist_s), nd->dist_m);
-        if (rn->ap.channel > 0u) snprintf(ch_s, sizeof(ch_s), "CH%u", (unsigned)rn->ap.channel);
-        else snprintf(ch_s, sizeof(ch_s), "CH--");
+        if (rn->is_ble) {
+            snprintf(ch_s, sizeof(ch_s), "%s", rn->addr_type ? "RND" : "PUB");
+        } else if (rn->ap.channel > 0u) {
+            snprintf(ch_s, sizeof(ch_s), "CH%u", (unsigned)rn->ap.channel);
+        } else {
+            snprintf(ch_s, sizeof(ch_s), "CH--");
+        }
         const char *id_part = rn->mac_suf[0] ? rn->mac_suf : (rn->ap.secured ? "SEC" : "OPEN");
         const char *st_tag = done ? (en ? "GOT" : "已获") : (en ? "EST" : "估算");
         snprintf(sub_s, sizeof(sub_s), "%s · %.8s · %.10s · %.8s",
@@ -1949,7 +2076,9 @@ static void sh_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
 static void sh_exit(mp_ctx_t *ctx, void *state)
 {
     signal_state_t *st = (signal_state_t *)state;
+    mp_ble_scan_stop();
     if (st) {
+        st->ble_active = false;
         st->cap_active = false;
         st->radar_dragging = false;
         st->list_dragging = false;
@@ -1985,12 +2114,17 @@ static void sh_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
         st->heading_deg = sh_norm_deg(st->heading_deg + err * mp_clampf(dt * 12.0f, 0.0f, 1.0f));
     }
 
-    /* 3. Periodic real Wi-Fi scan refresh */
+    /* 3. Periodic real Wi-Fi / BLE scan refresh */
     if (st->mode == SH_MODE_WIFI) {
         if (!st->scan_requested || (st->elapsed_ms - st->last_scan_req_ms) >= SH_SCAN_INTERVAL_MS) {
             sh_request_scan(ctx, st);
         }
         sh_poll_wifi_scan(ctx, st);
+    } else {
+        if (!st->scan_requested) {
+            sh_request_scan(ctx, st);
+        }
+        sh_poll_ble_scan(st);
     }
 
     /* 4. Update EMA-smoothed RSSI, sweep echoes & spectrum peak hold */
@@ -2218,22 +2352,11 @@ static void sh_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         /* Slim Top Bar: Wi-Fi | BLE | Zoom | Heading mode */
         if (ev->y < 54) {
             if (ev->x >= 204 && ev->x < 270) {
-                if (st->mode != SH_MODE_WIFI) {
-                    st->mode = SH_MODE_WIFI;
-                    st->spec_peak_init = false;
-                    sh_request_scan(ctx, st);
-                    sh_sfx(ctx, MP_SFX_SWITCH);
-                    sh_haptic(ctx, MP_HAPTIC_CLICK);
-                }
+                sh_set_mode(ctx, st, SH_MODE_WIFI);
                 return;
             }
             if (ev->x >= 270 && ev->x < 322) {
-                if (st->mode != SH_MODE_BLE) {
-                    st->mode = SH_MODE_BLE;
-                    st->spec_peak_init = false;
-                    sh_sfx(ctx, MP_SFX_SWITCH);
-                    sh_haptic(ctx, MP_HAPTIC_CLICK);
-                }
+                sh_set_mode(ctx, st, SH_MODE_BLE);
                 return;
             }
             if (ev->x >= 322 && ev->x < 382) {
@@ -2315,7 +2438,7 @@ static void sh_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             /* Tap near center arrowhead -> trigger fresh Wi-Fi scan */
             int cdx = (int)ev->x - SH_RADAR_CX;
             int cdy = (int)ev->y - SH_RADAR_CY;
-            if (cdx * cdx + cdy * cdy <= 32 * 32 && st->mode == SH_MODE_WIFI) {
+            if (cdx * cdx + cdy * cdy <= 32 * 32) {
                 sh_request_scan(ctx, st);
                 st->geiger_flash = 0.9f;
                 sh_haptic(ctx, MP_HAPTIC_SOFT);
@@ -2361,23 +2484,11 @@ static void sh_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         /* Tab 2 Dossier: Top-bar Wi-Fi | BLE switch */
         if (ev->y < 54) {
             if (ev->x >= 250 && ev->x < 316) {
-                if (st->mode != SH_MODE_WIFI) {
-                    st->mode = SH_MODE_WIFI;
-                    st->list_scroll = 0;
-                    st->spec_peak_init = false;
-                    sh_request_scan(ctx, st);
-                    sh_sfx(ctx, MP_SFX_SWITCH);
-                    sh_haptic(ctx, MP_HAPTIC_CLICK);
-                }
+                sh_set_mode(ctx, st, SH_MODE_WIFI);
                 return;
             }
             if (ev->x >= 316 && ev->x < 372) {
-                if (st->mode != SH_MODE_BLE) {
-                    st->mode = SH_MODE_BLE;
-                    st->list_scroll = 0;
-                    sh_sfx(ctx, MP_SFX_SWITCH);
-                    sh_haptic(ctx, MP_HAPTIC_CLICK);
-                }
+                sh_set_mode(ctx, st, SH_MODE_BLE);
                 return;
             }
             return;
@@ -2437,6 +2548,8 @@ static void save_session(void *dst, const void *state)
     memcpy(dst, state, sizeof(signal_state_t));
     v->flick = (mp_flick_t){0};
     v->radar_dragging = v->list_dragging = v->drag_moved = false;
+    v->scan_requested = false;
+    v->ble_active = false;
 }
 
 static void restore_session(void *state, const void *src)

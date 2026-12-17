@@ -6,6 +6,7 @@
 #include "mp_shell.h"
 #include "mp_store.h"
 #include "mp_theme.h"
+#include "mp_transfer_ble.h"
 #include "mp_tz.h"
 #include "mp_tz_net.h"
 #include "mp_weather_net.h"
@@ -299,6 +300,41 @@ static void test_offline_apps_smoke(void)
     printf("[PASS] live_feeds_offline_apps_smoke\n");
 }
 
+static void test_ble_scan_helpers(void)
+{
+    char name[33];
+    const uint8_t ad_full[] = {
+        2, 0x01, 0x06,
+        5, 0x08, 'M', 'o', 's', 'a',
+        8, 0x09, ' ', 'P', 'o', 'c', 'k', 'e', 't',
+    };
+    mp_ble_parse_ad_name(ad_full, sizeof(ad_full), name, sizeof(name));
+    assert(strcmp(name, "Pocket") == 0);
+
+    const uint8_t ad_short[] = {5, 0x08, 'B', 'e', '\n', 'a'};
+    mp_ble_parse_ad_name(ad_short, sizeof(ad_short), name, sizeof(name));
+    assert(strcmp(name, "Be a") == 0);
+
+    const uint8_t ad_bad[] = {99, 0x09, 'X'};
+    mp_ble_parse_ad_name(ad_bad, sizeof(ad_bad), name, sizeof(name));
+    assert(name[0] == '\0');
+
+    mp_ble_parse_ad_name(NULL, 0u, name, sizeof(name));
+    assert(name[0] == '\0');
+
+    assert(mp_ble_scan_supported());
+    assert(mp_ble_scan_start());
+    mp_ble_peer_t peers[4];
+    uint32_t seq = 99u;
+    bool active = false;
+    assert(mp_ble_scan_copy(peers, 4u, &seq, &active) == 0u);
+    assert(seq == 0u && active);
+    mp_ble_scan_stop();
+    assert(mp_ble_scan_copy(peers, 4u, &seq, &active) == 0u);
+    assert(!active);
+    printf("[PASS] live_feeds_ble_scan_helpers\n");
+}
+
 int main(void)
 {
     setenv("MP_NET_OFFLINE_TEST", "1", 0);
@@ -309,6 +345,7 @@ int main(void)
     test_weather_parsers();
     test_radar_parsers();
     test_sim_wifi_empty();
+    test_ble_scan_helpers();
     test_offline_apps_smoke();
     return 0;
 }
