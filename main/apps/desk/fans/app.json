@@ -1,0 +1,12 @@
+{
+  "id": 29,
+  "slug": "fans",
+  "zh": "粉丝牌",
+  "en": "Fans",
+  "icon": "morse",
+  "symbol": "mp_app_morse",
+  "order": 10,
+  "category": 1,
+  "template": "dashboard",
+  "service": true
+}

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "mp_components.h"
+#include "mp_theme.h"
+
+typedef struct { unsigned value; bool pressed; } app_state_t;
+static const mp_box_t primary = {32, 348, 416, MP_TOUCH_MIN};
+void @SLUG@_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb);
+@MCP@

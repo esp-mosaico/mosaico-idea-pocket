@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "app_private.h"
+#include "mp_notify.h"
+
+static void enter(mp_ctx_t *ctx, void *state, uint8_t tab)
+{
+    (void)tab;
+    app_state_t *s = state;
+    mp_app_read(ctx, MP_ID_@KEY@, &s->value, sizeof(s->value));
+}
+
+static void change(mp_ctx_t *ctx, app_state_t *s, unsigned value)
+{
+    s->value = value % 1000;
+    mp_app_save(ctx, MP_ID_@KEY@, &s->value, sizeof(s->value));
+    if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
+}
+
+static void input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *event)
+{
+    app_state_t *s = state;
+    bool hit = mp_box_hit(primary, event->x, event->y);
+    if (event->type == MP_INP_DOWN) s->pressed = hit;
+    if (event->type == MP_INP_UP || event->type == MP_INP_MOVE) s->pressed = false;
+    if (event->type == MP_INP_BOOT_CLICK || (event->type == MP_INP_TAP && hit)) {
+        change(ctx, s, s->value + 1);
+    } else if (event->type == MP_INP_TAP && mp_ui_hit_back(event->x, event->y)) {
+        ctx->go_home(ctx);
+    } else if (event->type == MP_INP_TAP && mp_ui_hit_header_right(event->x, event->y)) {
+        mp_dialog_confirm(ctx, 1, ctx->lang_en ? "Reset count?" : "重置计数？",
+                          ctx->lang_en ? "This clears the saved value." : "这会清除已保存的数值", true);
+    }
+}
+
+static void answer(mp_ctx_t *ctx, void *state, uint16_t token, bool confirmed)
+{
+    if (confirmed && token == 1) change(ctx, state, 0);
+}
+
+const mp_app_desc_t mp_app_@SLUG@ = {
+    MP_INFO_@KEY@,
+    .state_size = sizeof(app_state_t),
+    .on_enter = enter, .on_render = @SLUG@_render, .on_input = input, .on_dialog = answer,
+@MCP@
+};

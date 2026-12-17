@@ -1,0 +1,11 @@
+{
+  "id": 36,
+  "slug": "cube",
+  "zh": "魔方",
+  "en": "Cube",
+  "template": "immersive",
+  "icon": "cube",
+  "aliases": ["三阶魔方", "3D 魔方", "magic cube"],
+  "actions": [],
+  "service": false
+}

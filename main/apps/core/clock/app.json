@@ -1,0 +1,21 @@
+{
+  "id": 3,
+  "slug": "clock",
+  "zh": "时钟",
+  "en": "Clock",
+  "icon": "clock",
+  "symbol": "mp_app_clock",
+  "order": 0,
+  "category": 0,
+  "template": "control",
+  "actions": [
+    "tab",
+    "alarm_toggle",
+    "sw_toggle",
+    "sw_lap",
+    "sw_reset",
+    "timer_start",
+    "timer_toggle",
+    "timer_reset"
+  ]
+}

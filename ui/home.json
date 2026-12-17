@@ -1,0 +1,17 @@
+{
+  "fragment": "product_home",
+  "objects": [
+    {
+      "type": "image",
+      "name": "surface",
+      "x": 0,
+      "y": 0,
+      "w": 480,
+      "h": 480,
+      "image": "images/surface.png",
+      "fit": "stretch",
+      "bind": "surface",
+      "bind_target": "resource"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+version: "1.0.0"
+description: Mosaico hot-pluggable module discovery and lifecycle manager
+license: "Apache-2.0"
+
+targets:
+  - esp32s31

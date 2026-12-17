@@ -1,0 +1,240 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ESP-Mosaico Pocket · Interactive Hardware Simulator</title>
+<style>
+  :root { --bg:#0c0c0e; --card:#181819; --border:#2a2b2d; --orange:#FF4C01; --txt:#EDEFF2; --sec:#909295; }
+  * { box-sizing: border-box; user-select: none; }
+  body { margin:0; background:var(--bg); color:var(--txt); font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+         display:flex; min-height:100vh; align-items:center; justify-content:center; gap:36px; padding:24px; flex-wrap:wrap; }
+  .device-wrap { position:relative; display:flex; align-items:center; }
+  .bezel { width:528px; height:528px; background:#141416; border-radius:84px; padding:24px;
+           box-shadow: 0 32px 80px rgba(0,0,0,.75), inset 0 0 0 2px #2c2d30; position:relative; }
+  .screen { touch-action:none; width:480px; height:480px; border-radius:60px; overflow:hidden; background:#000; position:relative; cursor:pointer; }
+  #fb { width:480px; height:480px; display:block; pointer-events:none; }
+  .side-keys { display:flex; flex-direction:column; gap:24px; margin-left:10px; }
+  .hw-btn { width:58px; height:102px; border-radius:16px; border:1px solid #3B3C3D; background:#1f2022; color:#fff;
+            font-weight:700; font-size:12px; letter-spacing:.04em; cursor:pointer; display:flex; flex-direction:column;
+            align-items:center; justify-content:center; gap:5px; transition:transform .08s, background .12s; position:relative; overflow:hidden; }
+  .hw-btn.ai { border-color:var(--orange); }
+  .hw-btn:active { transform:translateX(-2px); background:#2b2c30; }
+  .hw-btn .hold-bar { position:absolute; left:0; bottom:0; width:100%; height:0%; background:rgba(255,76,1,.38); pointer-events:none; transition:none; }
+  .hw-btn.holding .hold-bar { height:100%; transition:height 550ms linear; }
+  .panel { width:340px; background:var(--card); border:1px solid var(--border); border-radius:28px; padding:22px; display:flex; flex-direction:column; gap:14px; }
+  h2 { margin:0; font-size:16px; display:flex; align-items:center; gap:8px; }
+  .dot { width:10px; height:10px; border-radius:3px; background:var(--orange); }
+  .row { display:flex; gap:8px; }
+  button.ctrl { flex:1; padding:10px 12px; border-radius:14px; border:1px solid #333; background:#242425; color:var(--txt); cursor:pointer; font-size:13px; }
+  button.ctrl.accent { background:var(--orange); border-color:var(--orange); color:#fff; font-weight:600; }
+  label { font-size:12px; color:var(--sec); display:flex; justify-content:space-between; }
+  input[type=range] { width:100%; accent-color:var(--orange); }
+  input[type=text] { flex:1; padding:10px 12px; border-radius:14px; border:1px solid #3B3C3D; background:#0d0d0d; color:#fff; font-size:13px; }
+  .hint { font-size:11px; color:var(--sec); line-height:1.5; }
+</style>
+</head>
+<body>
+  <div class="device-wrap">
+    <div class="bezel">
+      <div class="screen" id="screen"><img id="fb" alt="ESP-Mosaico 480x480" /></div>
+    </div>
+    <div class="side-keys">
+      <button class="hw-btn ai" id="btnAi" title="单击返回 / 双击主屏 / 长按唤小智"><div class="hold-bar"></div><span>AI</span><span style="font-size:10px;color:#FF4C01">GPIO7</span><span style="font-size:9px;color:#909295">长按小智</span></button>
+      <button class="hw-btn" id="btnBoot" title="长按进系统设置 / 单击桌面·动作 / 双击切换器"><div class="hold-bar"></div><span>BOOT</span><span style="font-size:10px;color:#909295">GPIO61</span><span style="font-size:9px;color:#909295">长按设置</span></button>
+    </div>
+  </div>
+  <div class="panel">
+    <h2><span class="dot"></span>ESP-Mosaico Pocket · 仿真台</h2>
+    <div id="buildBadge" class="hint" style="font-family:ui-monospace,monospace;background:#111214;padding:6px 10px;border-radius:10px;border:1px solid #2a2b2d;color:#6BFFB8">检测构建版本中...</div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px">
+      <button class="ctrl accent" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('电子鱼缸')">电子鱼缸</button>
+      <button class="ctrl accent" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('魔方')">魔方</button>
+      <button class="ctrl accent" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('跑车')">跑车</button>
+      <button class="ctrl accent" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('股市表情')">股市表情</button>
+      <button class="ctrl accent" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('天气地球')">天气地球</button>
+      <button class="ctrl accent" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('信号寻龙')">信号寻龙</button>
+      <button class="ctrl accent" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('每日灵签')">每日灵签</button>
+      <button class="ctrl accent" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('识图')">相机识图</button>
+      <button class="ctrl" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('计算器')">计算器</button>
+      <button class="ctrl" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('B站粉丝')">B站粉丝</button>
+      <button class="ctrl" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('小决定')">小决定</button>
+      <button class="ctrl" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('航班雷达')">航班雷达</button>
+      <button class="ctrl" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('黄金矿工')">黄金矿工</button>
+      <button class="ctrl" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('掌上弹珠')">掌上弹珠</button>
+      <button class="ctrl" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('益智合集')">益智合集</button>
+      <button class="ctrl" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('电子盆栽')">生态瓶</button>
+      <button class="ctrl" style="flex:0 0 auto;padding:6px 9px;font-size:12px" onclick="jumpApp('节拍器')">节拍摆锤</button>
+    </div>
+    <div class="row">
+      <button class="ctrl" onclick="key(0)">AI 单击(返回)</button>
+      <button class="ctrl" onclick="key(1)">AI 双击(主屏)</button>
+      <button class="ctrl accent" onclick="key(2)">长按 AI(小智)</button>
+    </div>
+    <div class="row">
+      <button class="ctrl" onclick="key(3)">BOOT 单击</button>
+      <button class="ctrl" onclick="key(4)">BOOT 双击(切换)</button>
+      <button class="ctrl" style="border-color:#F2F2F2;color:#fff;font-weight:600" onclick="key(8)">长按 BOOT(设置)</button>
+    </div>
+    <div class="row">
+      <button class="ctrl" onclick="key(9)">下拉控制中心</button>
+      <button class="ctrl" onclick="key(7)">摇一摇</button>
+      <button class="ctrl" id="btnFlip" onclick="toggleFlip()">翻转扣屏: 关</button>
+    </div>
+    <div class="row">
+      <input id="voiceIn" type="text" placeholder="模拟小智 MCP: 指南针 / 调音器 / 开始25分钟番茄钟" />
+      <button class="ctrl accent" style="flex:0 0 70px" onclick="sendVoice()">执行</button>
+    </div>
+    <div id="mcpOut" class="hint" style="font-family:ui-monospace,monospace;background:#0d0d0d;padding:8px 10px;border-radius:10px;border:1px solid #2a2b2d;word-break:break-all;min-height:32px">MCP 就绪 · 可输入语音指令</div>
+    <div>
+      <label><span>BMI270 Pitch / Roll</span><span id="imuVal">0.0, 0.0</span></label>
+      <input id="ax" type="range" min="-1.2" max="1.2" step="0.05" value="0" oninput="pushSensors()" />
+      <input id="ay" type="range" min="-1.2" max="1.2" step="0.05" value="0" oninput="pushSensors()" />
+    </div>
+    <div>
+      <label><span>BMM150 指南针航向 / 磁场 µT</span><span id="magVal">42° / 48µT</span></label>
+      <input id="hdg" type="range" min="0" max="359" value="42" oninput="pushSensors()" />
+      <input id="ut" type="range" min="20" max="160" value="48" oninput="pushSensors()" />
+    </div>
+    <div>
+      <label><span>右侧交互板 照度 Lux</span><span id="luxVal">340 lx</span></label>
+      <input id="lux" type="range" min="0" max="1200" value="340" oninput="pushSensors()" />
+    </div>
+    <div class="hint">底边上滑回主屏，停一下再松手查看后台，沿底边横滑快速切换。长按图标整理桌面，从顶部下拉打开控制中心。长按 BOOT 打开设置，长按 AI 唤起小智，单击 AI 返回。</div>
+  </div>
+<script>
+const scr = document.getElementById('screen');
+const fb = document.getElementById('fb');
+const contacts = new Map();
+let pinchDistance = 0, releasing = false;
+let flipDown = false;
+let postChain = Promise.resolve();
+function post(url, body){
+  postChain = postChain.then(()=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>null));
+  return postChain;
+}
+function key(a){ return post('/api/key',{action:a}); }
+function sendVoice(){
+  const v = document.getElementById('voiceIn').value.trim();
+  if(!v) return;
+  post('/api/voice',{query:v}).then(r=>r?r.text():'').then(t=>{
+    if(t) document.getElementById('mcpOut').textContent = t;
+  });
+}
+function jumpApp(name){
+  document.getElementById('voiceIn').value = name;
+  sendVoice();
+}
+async function pollInfo(){
+  try {
+    const r = await fetch('/api/info?t='+Date.now());
+    if(r.ok){
+      const d = await r.json();
+      document.getElementById('buildBadge').textContent = d.version + ' · dylib ' + d.dylib_mtime.slice(11);
+    }
+  } catch(e){}
+  setTimeout(pollInfo, 3000);
+}
+pollInfo();
+function toggleFlip(){
+  flipDown = !flipDown;
+  document.getElementById('btnFlip').textContent = flipDown ? '翻转扣屏: 开' : '翻转扣屏: 关';
+  pushSensors();
+}
+function pushSensors(){
+  const ax=+document.getElementById('ax').value, ay=+document.getElementById('ay').value;
+  const az=flipDown ? -1.0 : 1.0;
+  const hdg=+document.getElementById('hdg').value, ut=+document.getElementById('ut').value, lux=+document.getElementById('lux').value;
+  document.getElementById('imuVal').textContent = ax.toFixed(2)+', '+ay.toFixed(2)+(flipDown?' (扣屏)':'');
+  document.getElementById('magVal').textContent = hdg+'° / '+ut+'µT';
+  document.getElementById('luxVal').textContent = lux+' lx';
+  post('/api/sensors',{ax,ay,az,hdg,ut,lux});
+}
+function xy(e){ const r = scr.getBoundingClientRect(); return [Math.round((e.clientX-r.left)*480/r.width), Math.round((e.clientY-r.top)*480/r.height)]; }
+function separation(){
+  const [a,b] = contacts.values();
+  return Math.max(1, Math.hypot(a[0]-b[0], a[1]-b[1]));
+}
+function pinch(phase, scale=1){
+  post('/api/pinch', {phase, scale:Math.round(scale * 65536)});
+}
+scr.addEventListener('pointerdown', e=>{
+  if (contacts.size >= 2 || releasing) return;
+  scr.setPointerCapture(e.pointerId);
+  const [x,y] = xy(e);
+  contacts.set(e.pointerId, [x,y]);
+  if (contacts.size === 1) post('/api/pointer',{down:1,x,y});
+  else {
+    pinchDistance = separation();
+    pinch(0);
+  }
+});
+scr.addEventListener('pointermove', e=>{
+  if (!contacts.has(e.pointerId) || releasing) return;
+  const [x,y] = xy(e);
+  contacts.set(e.pointerId, [x,y]);
+  if (pinchDistance) pinch(1, separation() / pinchDistance);
+  else post('/api/pointer',{down:1,x,y});
+});
+function endPtr(e){
+  if (!contacts.delete(e.pointerId)) return;
+  if (pinchDistance) {
+    pinch(e.type === 'pointerup' ? 2 : 3);
+    pinchDistance = 0;
+    releasing = true;
+  } else if (!releasing) {
+    const [x,y] = xy(e);
+    post('/api/pointer', {down:e.type === 'pointerup' ? 0 : -1, x,y});
+  }
+  if (!contacts.size) releasing = false;
+}
+for (const event of ['pointerup','pointercancel','lostpointercapture']) scr.addEventListener(event,endPtr);
+/* Browser trackpads also expose pinch as Ctrl + wheel. */
+scr.addEventListener('wheel', e=>{
+  if (!e.ctrlKey || contacts.size) return;
+  e.preventDefault();
+  pinch(0);
+  pinch(1, Math.exp(-e.deltaY * .01));
+  pinch(2);
+}, {passive:false});
+
+/* Use the firmware key detector. The browser only supplies physical edges. */
+function wireHwKey(el, edge){
+  let pointer = null;
+  el.addEventListener('pointerdown', e=>{
+    if (pointer !== null) return;
+    e.preventDefault();
+    pointer = e.pointerId;
+    el.setPointerCapture(pointer);
+    el.classList.add('holding');
+    key(edge);
+  });
+  function release(e){
+    if (e.pointerId !== pointer) return;
+    pointer = null;
+    el.classList.remove('holding');
+    key(e.type==='pointerup' ? edge+1 : edge+4);
+  }
+  el.addEventListener('pointerup', release);
+  el.addEventListener('pointercancel', release);
+  el.addEventListener('lostpointercapture', release);
+}
+wireHwKey(document.getElementById('btnAi'), 10);
+wireHwKey(document.getElementById('btnBoot'), 12);
+document.getElementById('voiceIn').addEventListener('keydown', e=>{ if(e.key==='Enter') sendVoice(); });
+async function loop(){
+  const start = performance.now();
+  try {
+    const res = await fetch('/frame.jpg?t='+Date.now());
+    const blob = await res.blob();
+    const u = URL.createObjectURL(blob);
+    const old = fb.src; fb.src = u;
+    if(old.startsWith('blob:')) URL.revokeObjectURL(old);
+  } catch(e){}
+  setTimeout(loop, Math.max(0, 33 - (performance.now() - start)));
+}
+loop();
+</script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#202225"/>
+      <stop offset="100%" stop-color="#0E1012"/>
+    </linearGradient>
+  </defs>
+  <!-- Dark squircle chassis matching ESP-Mosaico launcher chrome -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)" stroke="#303438" stroke-width="2"/>
+  <!-- Outer pocket tray frame -->
+  <rect x="11" y="11" width="42" height="42" rx="10" fill="#141618" stroke="#2A2D31" stroke-width="1.5"/>
+  <!-- 2x2 micro-app bento medallion grid -->
+  <!-- Top-left: Industrial Orange hero tile (XiaoZhi / Core) -->
+  <rect x="15" y="15" width="15" height="15" rx="5" fill="#FF4C01"/>
+  <circle cx="22.5" cy="22.5" r="3.2" fill="#FCFCFF"/>
+  <!-- Top-right: Off-white clock tile -->
+  <rect x="34" y="15" width="15" height="15" rx="5" fill="#FCFCFF"/>
+  <path d="M41.5 18.5 V22.5 L44.5 24" fill="none" stroke="#18191B" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Bottom-left: Off-white wave / music tile -->
+  <rect x="15" y="34" width="15" height="15" rx="5" fill="#FCFCFF"/>
+  <rect x="19" y="39" width="2.2" height="5" rx="1.1" fill="#18191B"/>
+  <rect x="22.2" y="37" width="2.2" height="9" rx="1.1" fill="#FF4C01"/>
+  <rect x="25.4" y="39.8" width="2.2" height="4.2" rx="1.1" fill="#18191B"/>
+  <!-- Bottom-right: Off-white utility dial tile -->
+  <rect x="34" y="34" width="15" height="15" rx="5" fill="#FCFCFF"/>
+  <circle cx="41.5" cy="41.5" r="4.2" fill="none" stroke="#18191B" stroke-width="2.1"/>
+  <circle cx="41.5" cy="41.5" r="1.5" fill="#FF4C01"/>
+</svg>

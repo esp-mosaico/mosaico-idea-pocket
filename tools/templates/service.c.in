@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "app_private.h"
+#include "mp_notify.h"
+
+/* Single shell owner. Example periodic work reads only copied values. */
+static uint32_t next_check;
+static unsigned last;
+static void start(mp_ctx_t *ctx)
+{
+    next_check = 0;
+    mp_app_read(ctx, MP_ID_@KEY@, &last, sizeof(last));
+}
+
+static void tick(mp_ctx_t *ctx, bool visible)
+{
+    if (next_check && (int32_t)(ctx->now_ms - next_check) < 0) return;
+    next_check = ctx->now_ms + (visible ? 1000u : 60000u);
+    unsigned count = 0;
+    if (mp_app_read(ctx, MP_ID_@KEY@, &count, sizeof(count)) && count / 10 > last / 10)
+        mp_notify_post(ctx, MP_ID_@KEY@, 1, 0, ctx->lang_en ? "Milestone reached" : "达成新记录", NULL);
+    last = count;
+}
+
+const mp_service_t mp_service_@SLUG@ = {.start = start, .tick = tick};

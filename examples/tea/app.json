@@ -1,0 +1,11 @@
+{
+  "id": 38,
+  "slug": "tea",
+  "zh": "泡茶",
+  "en": "Tea",
+  "template": "control",
+  "icon": "clock",
+  "aliases": ["泡茶计时", "茶计时器", "tea timer", "steep tea"],
+  "actions": ["status"],
+  "service": true
+}

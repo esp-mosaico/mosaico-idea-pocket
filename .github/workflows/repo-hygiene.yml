@@ -1,0 +1,141 @@
+name: Repository Hygiene
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile-check Python scripts
+        run: |
+          python3 - <<'PY'
+          import py_compile, subprocess, sys
+          files = subprocess.check_output(["git", "-c", "core.quotepath=false", "ls-files", "*.py"], text=True).splitlines()
+          for f in files:
+              py_compile.compile(f, doraise=True)
+          print(f"OK: compiled {len(files)} Python files")
+          PY
+
+      - name: Validate JSON files and app catalog
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, sys
+          files = subprocess.check_output(["git", "-c", "core.quotepath=false", "ls-files", "*.json"], text=True).splitlines()
+          for f in files:
+              json.loads(pathlib.Path(f).read_text(encoding="utf-8"))
+          print(f"OK: parsed {len(files)} JSON files")
+          PY
+          python3 tools/app_catalog.py /tmp/pocket_catalog_check
+          echo "OK: tools/app_catalog.py passed"
+
+      - name: Check SPDX license headers
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, sys
+          files = subprocess.check_output(["git", "-c", "core.quotepath=false", "ls-files"], text=True).splitlines()
+          exts = {".c", ".h", ".py", ".cmake", ".inc"}
+          missing = []
+          for f in files:
+              p = pathlib.Path(f)
+              if p.name == "CMakeLists.txt" or p.suffix in exts:
+                  head = p.read_text(encoding="utf-8", errors="ignore").splitlines()[:5]
+                  if not any("SPDX-License-Identifier:" in ln for ln in head):
+                      missing.append(f)
+          if missing:
+              print("Missing SPDX-License-Identifier header:")
+              for m in missing:
+                  print(f"  - {m}")
+              sys.exit(1)
+          print("OK: all checked source files contain SPDX-License-Identifier")
+          PY
+
+      - name: Check for forbidden local paths, lockfiles, and internal markers
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+          files = subprocess.check_output(["git", "-c", "core.quotepath=false", "ls-files"], text=True).splitlines()
+          if "dependencies.lock" in files:
+              print("ERROR: dependencies.lock must not be tracked")
+              sys.exit(1)
+          patterns = [
+              (r"\x2fUsers\x2f[A-Za-z0-9._-]+\x2f", "macOS user home path"),
+              (r"C:\x5cUsers\x5c[A-Za-z0-9._-]+\x5c", "Windows user home path"),
+              (r"glab\.espressif\.cn", "internal GitLab host"),
+              (r"publish\?code=", "private edit link"),
+              (r"4553502d49524953[0-9a-fA-F]{16}", "hardcoded ESP-Iris device ID"),
+          ]
+          compiled = [(re.compile(p), label) for p, label in patterns]
+          skip_self = ".github/workflows/repo-hygiene.yml"
+          bin_exts = {".bin", ".png", ".jpg", ".jpeg", ".otf", ".ttf", ".woff2", ".shortcut", ".irisfw", ".zip"}
+          hits = []
+          for f in files:
+              if f == skip_self or pathlib.Path(f).suffix.lower() in bin_exts:
+                  continue
+              text = pathlib.Path(f).read_text(encoding="utf-8", errors="ignore")
+              for rx, label in compiled:
+                  for m in rx.finditer(text):
+                      line = text.count("\n", 0, m.start()) + 1
+                      hits.append(f"{f}:{line}: {label}")
+          if hits:
+              print("Forbidden markers found:")
+              for h in hits:
+                  print(f"  - {h}")
+              sys.exit(1)
+          print("OK: no forbidden local paths or internal markers")
+          PY
+
+      - name: Check relative Markdown links
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys, urllib.parse
+          files = subprocess.check_output(["git", "-c", "core.quotepath=false", "ls-files", "*.md"], text=True).splitlines()
+          link_rx = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+          fence_rx = re.compile(r"^\s*(`{3,}|~{3,})")
+          broken = []
+          for f in files:
+              p = pathlib.Path(f)
+              in_fence = False
+              for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                  if fence_rx.match(line):
+                      in_fence = not in_fence
+                      continue
+                  if in_fence:
+                      continue
+                  for m in link_rx.finditer(line):
+                      raw = m.group(1).strip().strip("<>").split()[0]
+                      if not raw or raw.startswith(("#", "http://", "https://", "mailto:", "file:")):
+                          continue
+                      target = urllib.parse.unquote(raw.split("#", 1)[0].split("?", 1)[0])
+                      if not target:
+                          continue
+                      resolved = (p.parent / target).resolve()
+                      if not resolved.exists():
+                          broken.append(f"{f}:{lineno}: {raw}")
+          if broken:
+              print("Broken relative Markdown links:")
+              for b in broken:
+                  print(f"  - {b}")
+              sys.exit(1)
+          print(f"OK: checked relative links in {len(files)} Markdown files")
+          PY
+
+  # NOTE: Once esp-mosaico-framework is publicly mirrored on github.com/esp-mosaico,
+  # add a `host-ctest` job that checks out the pinned framework version and runs:
+  #   cmake -S tests/sim -B build_sim -DMOSAICO_FRAMEWORK_ROOT="$GITHUB_WORKSPACE/esp-mosaico-framework"
+  #   cmake --build build_sim -j
+  #   ctest --test-dir build_sim --output-on-failure --no-tests=error

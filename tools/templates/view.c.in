@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "app_private.h"
+#include <stdio.h>
+
+void @SLUG@_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
+{
+    const app_state_t *s = state;
+    bool en = ctx->lang_en;
+    const mp_app_desc_t *app = mp_app_get(MP_ID_@KEY@);
+    char value[12];
+    snprintf(value, sizeof(value), "%u", s->value);
+    mp_canvas_clear(fb, MP_C_BG);
+@BODY@
+    mp_ui_header(fb, en ? app->name_en : app->name_zh, true, en ? "Reset" : "重置");
+    mp_ui_action(fb, primary, en ? "Add one" : "增加一次", MP_ACTION_PRIMARY, s->pressed);
+}

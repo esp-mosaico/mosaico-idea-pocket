@@ -1,0 +1,23 @@
+# Project-local ripgrep / agent search exclusions (works even when opening demo/mosaico-pocket as workspace root)
+build/
+build-*/
+/build_*/
+managed_components/
+.gateway/
+.cache/
+.codex-runs/
+dist/
+__pycache__/
+main/generated/
+tools/icons_src/
+assets/*.bin
+*.irisfw
+*.map
+*.elf
+*.bin
+*.ppm
+*.raw
+*.wav
+*.png
+*.jpg
+*.webp

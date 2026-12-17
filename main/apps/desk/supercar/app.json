@@ -1,0 +1,11 @@
+{
+  "id": 37,
+  "slug": "supercar",
+  "zh": "跑车",
+  "en": "Sports Cars",
+  "template": "immersive",
+  "icon": "supercar",
+  "aliases": ["跑车展厅", "3D 跑车", "sports car", "Aero GT", "星轨", "Orbit", "星轨机甲", "机甲"],
+  "actions": ["status", "transform", "car", "wave_left", "wave_right", "raise_left", "raise_right", "arms_up", "kick_left", "kick_right", "turn_left", "turn_right", "nod", "shake_head", "stand", "walk"],
+  "service": false
+}

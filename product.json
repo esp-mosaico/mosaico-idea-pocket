@@ -1,0 +1,202 @@
+{
+  "schema_version": 1,
+  "baseline": {
+    "compatibility": ">=8.0.0 <9.0.0",
+    "revision": 1,
+    "scaffold_revision": 5
+  },
+  "product": {
+    "id": "mosaico-pocket",
+    "version": "1.1.1",
+    "name": {
+      "zh": "Mosaico Pocket",
+      "en": "Mosaico Pocket"
+    }
+  },
+  "adapter": {
+    "abi_version": 3,
+    "source": "main/product_content_adapter.c",
+    "header": "main/product_content_adapter.h",
+    "getter": "product_content_adapter_get",
+    "descriptor_getter": "product_descriptor_get",
+    "board_config_getter": "product_board_config_get",
+    "capabilities": [
+      "events",
+      "tap",
+      "gesture",
+      "frame",
+      "voice"
+    ]
+  },
+  "chrome_strings": [
+    "home.title",
+    "home.action"
+  ],
+  "build": {
+    "common_sources": [
+      "main/product_board_config.c",
+      "main/core/mp_gfx.c",
+      "main/core/scene3d/mesh.c",
+      "main/core/scene3d/car_lighting.c",
+      "main/core/scene3d/scene.c",
+      "main/core/mp_assets.c",
+      "main/core/mp_vibe.c",
+      "main/apps/system/mp_settings_shared.c",
+      "main/core/mp_font.c",
+      "main/generated/mp_fonts_data.c",
+      "main/core/mp_icons.c",
+      "main/core/mp_ui.c",
+      "main/core/mp_compact_ui.c",
+      "main/core/mp_notify.c",
+      "main/shell/mp_notifications.c",
+      "main/core/mp_store.c",
+      "main/core/mp_tz.c",
+      "main/core/mp_bg.c",
+      "main/core/mp_bfans.c",
+      "main/core/mp_care_rules.c",
+      "main/core/mp_layout.c",
+      "main/core/mp_dsp.c",
+      "main/core/mp_jpeg_enc.c",
+      "main/core/mp_audio.c",
+      "main/core/mp_registry.c",
+      "main/hw/mp_storage_nand.c",
+      "main/hw/mp_photo_save.c",
+      "main/hw/mp_transfer_media.c",
+      "main/hw/mp_transfer_http.c",
+      "main/hw/mp_transfer_ble.c",
+      "main/hw/mp_market_net.c",
+      "main/hw/mp_bfans_net.c",
+      "main/hw/mp_tz_net.c",
+      "main/hw/mp_weather_net.c",
+      "main/hw/mp_radar_net.c",
+      "main/mcp/mp_mcp_tools.c",
+      "main/mcp/mp_camera_vision.c",
+      "main/mcp/mp_stock_query.c",
+      "main/shell/mp_shell.c",
+      "main/shell/mp_sessions.c",
+      "main/shell/mp_home.c",
+      "main/shell/mp_desktop.c",
+      "main/shell/mp_control_center.c",
+      "main/shell/mp_voice_overlay.c",
+      "main/apps/core/mp_lunar.c",
+      "main/apps/music/mp_music_theory.c"
+    ],
+    "firmware_sources": [
+      "main/hw/mp_nand_device.c",
+      "main/hw/mp_subboards_esp.c"
+    ],
+    "simulator_sources": [
+      "main/hw/mp_subboards_sim.c"
+    ],
+    "include_dirs": [
+      "main/core",
+      "main/generated",
+      "main/mcp",
+      "main/shell",
+      "main/apps",
+      "main/apps/system",
+      "main/apps/core",
+      "main/apps/desk",
+      "main/apps/tools",
+      "main/apps/games",
+      "main/apps/focus",
+      "main/apps/music",
+      "main/hw"
+    ],
+    "private_requires": [
+      "bt",
+      "esp-mosaico-bsp",
+      "esp_adc",
+      "esp_driver_gpio",
+      "esp_driver_i2c",
+      "esp_driver_rmt",
+      "esp_driver_spi",
+      "esp_http_client",
+      "esp_http_server",
+      "esp_mm",
+      "esp_netif",
+      "esp_timer",
+      "espcoredump",
+      "lwip",
+      "espressif__cjson",
+      "espressif__esp_xiaozhi",
+      "espressif__mcp-c-sdk",
+      "espressif__spi_nand_flash",
+      "heap",
+      "joltwallet__littlefs",
+      "mbedtls",
+      "mosaico_module_camera",
+      "mosaico_module_mgr",
+      "mosaico_qr",
+      "mp_vision_cam"
+    ]
+  },
+  "modes": [
+    {
+      "id": "home",
+      "label": {
+        "zh": "主页",
+        "en": "Home"
+      },
+      "styles": [
+        {
+          "id": "default",
+          "label": {
+            "zh": "默认",
+            "en": "Default"
+          }
+        }
+      ]
+    }
+  ],
+  "content": {
+    "copy": "content/copy.json",
+    "layout": "content/layout.json",
+    "assets": [
+      {
+        "id": "fortune-pack",
+        "path": "assets/fortune_pack.bin",
+        "type": "data",
+        "storage": "flash"
+      },
+      {
+        "id": "orbit-hello",
+        "path": "assets/orbit_hello.bin",
+        "type": "data",
+        "storage": "flash"
+      },
+      {
+        "id": "vibe-icons",
+        "path": "assets/vibe_icons.bin",
+        "type": "data",
+        "storage": "flash"
+      }
+    ]
+  },
+  "resources": {
+    "budgets": {
+      "firmware_flash_bytes": 7340032,
+      "internal_ram_bytes": 294912,
+      "psram_bytes": 8388608,
+      "asset_flash_bytes": 2621440
+    },
+    "estimates": {
+      "firmware_flash_bytes": 7310000,
+      "internal_ram_bytes": 270000,
+      "psram_bytes": 7500000,
+      "asset_flash_bytes": 2250000
+    }
+  },
+  "ui": {
+    "gsp": {
+      "namespace": "pocket",
+      "fragments": [
+        "ui/home.json"
+      ],
+      "budgets": {
+        "font_bytes": 262144,
+        "tile_bytes": 524288
+      }
+    }
+  }
+}

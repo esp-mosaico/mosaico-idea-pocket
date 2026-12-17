@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "mp_components.h"
+#include "mp_shell.h"
+#include <assert.h>
+#include <stdlib.h>
+
+int main(void)
+{
+    mp_store_t st;
+    mp_store_defaults(&st);
+    mp_shell_t *sh = calloc(1, sizeof(*sh));
+    assert(sh && mp_shell_init(sh, &st, NULL));
+    mp_app_id_t id = MP_APP_NONE;
+    assert(mp_app_resolve_alias("@SLUG@", &id, NULL) && id == MP_ID_@KEY@);
+    assert(mp_layout_find(&st, id) >= 0);
+    assert(mp_layout_remove(&st, id) && mp_layout_restore(&st, id));
+    mp_shell_open_app(sh, id, 0);
+    assert(sh->active_app == id);
+    mp_shell_pointer(sh, true, 240, 387, 100);
+    mp_shell_pointer(sh, false, 240, 387, 120);
+    unsigned value = 0;
+    assert(mp_app_read(&sh->ctx, id, &value, sizeof(value)) && value == 1);
+    mp_shell_go_home(sh);
+    mp_shell_resume_app(sh, id);
+    assert(sh->active_app == id);
+    mp_shell_deinit(sh);
+    free(sh);
+}

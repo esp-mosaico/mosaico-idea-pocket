@@ -1,0 +1,33 @@
+Mosaico Pocket
+Copyright 2026 Espressif Systems (Shanghai) Co., Ltd.
+
+This product includes software developed by Espressif Systems (Shanghai) Co., Ltd.
+(https://www.espressif.com).
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+Individual source files and generated assets carry SPDX headers; those are
+authoritative where they specify a different license (such as OFL-1.1 or
+LicenseRef-NASA-Public-Domain).
+
+This product incorporates or is derived in part from assets from:
+
+  ESP-Mosaico UI / Mosaico Interactive Prototype
+  Copyright 2026 Espressif Systems (Shanghai) CO LTD
+  Licensed under the Apache License, Version 2.0.
+
+  Applicable third-party font notices carried forward from the upstream NOTICE
+  (NOT covered by the Apache License 2.0; distributed under SIL OFL 1.1):
+    Archivo — Copyright 2020 The Archivo Project Authors (https://github.com/Omnibus-Type/Archivo).
+    Inter — Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter).
+
+For the complete list of bundled, generated, and external third-party licenses
+(including Noto Sans CJK SC, Source Han Sans SC, Zodiac Fonts, DejaVu Sans Bold,
+NASA Earth Observatory Blue Marble Next Generation, public-domain 1909
+Rider-Waite-Smith Tarot and Guan Di Hundred Lots, binary product asset packs,
+and Espressif Modified MIT / FreeType / LittleFS / Dhara / Bosch SDK
+components), see THIRD_PARTY_LICENSES.md and the LICENSES/ directory.
+
+Trademarks and brand names referenced in documentation or UI (including
+Espressif, ESP32, Mosaico, Bilibili, Tencent, Apple, iPhone, Android, GitHub,
+and NASA) are the property of their respective owners. Nothing in this license
+grants permission to use their trademarks beyond customary factual reference.

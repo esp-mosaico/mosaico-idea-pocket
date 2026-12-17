@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Studio-grade Mosaico Pocket launcher icons (36 baked 16-color RGB565 4-bit
+ * RLE sprites derived 1:1 from official mosaico-ui 236x236 app-icons +
+ * matching Braun/TE studio-generated icons) + crisp system chrome icons.
+ */
+#include "mp_icons.h"
+#include "mp_theme.h"
+
+#include <stddef.h>
+
+#include "mp_icons_data.inc"
+
+/* Zero-BSS, 86-byte-stack streaming 4-bit RLE icon decoder & blitter.
+ * Decodes one source scanline (86 B) at a time directly into the framebuffer,
+ * keeping FreeRTOS task stack (<256 B) and static SRAM (0 B) rock-solid. */
+typedef struct {
+    uint32_t idx;
+    uint32_t end;
+    uint8_t mode;       /* 0 = fetch next tag, 1 = zero run, 2 = solid run, 3 = literal run */
+    uint8_t rem;        /* remaining pixels in current run */
+    uint8_t col;        /* color index for mode 2 */
+    uint8_t lit_pos;    /* nibble offset inside literal run */
+    uint32_t lit_base;  /* byte offset where current literal run starts */
+} icon_rle_stream_t;
+
+static void icon_stream_init(icon_rle_stream_t *st, int id)
+{
+    st->idx = k_mp_icon_off[id];
+    st->end = k_mp_icon_off[id + 1];
+    st->mode = 0u;
+    st->rem = 0u;
+    st->col = 0u;
+    st->lit_pos = 0u;
+    st->lit_base = 0u;
+}
+
+static void icon_stream_row(icon_rle_stream_t *st, uint8_t row[MP_ICON_SPR_W])
+{
+    int x = 0;
+    while (x < MP_ICON_SPR_W) {
+        if (st->rem == 0u) {
+            if (st->idx >= st->end) {
+                while (x < MP_ICON_SPR_W) row[x++] = 0u;
+                return;
+            }
+            uint8_t tag = k_mp_icon_rle[st->idx++];
+            if (tag & 0x80u) {
+                st->mode = 1u;
+                st->rem = (uint8_t)((tag & 0x7Fu) + 1u);
+            } else if (tag & 0x40u) {
+                if (st->idx >= st->end) { while (x < MP_ICON_SPR_W) row[x++] = 0u; return; }
+                st->mode = 2u;
+                st->rem = (uint8_t)((tag & 0x3Fu) + 3u);
+                st->col = (uint8_t)(k_mp_icon_rle[st->idx++] & 0x0Fu);
+            } else {
+                uint8_t cnt = (uint8_t)((tag & 0x3Fu) + 1u);
+                uint32_t bytes = ((uint32_t)cnt + 1u) >> 1;
+                if (st->idx + bytes > st->end) { while (x < MP_ICON_SPR_W) row[x++] = 0u; return; }
+                st->mode = 3u;
+                st->rem = cnt;
+                st->lit_base = st->idx;
+                st->lit_pos = 0u;
+                st->idx += bytes;
+            }
+        }
+        int take = MP_ICON_SPR_W - x;
+        if (take > (int)st->rem) take = (int)st->rem;
+        if (st->mode == 1u) {
+            for (int k = 0; k < take; ++k) row[x++] = 0u;
+        } else if (st->mode == 2u) {
+            uint8_t col = st->col;
+            for (int k = 0; k < take; ++k) row[x++] = col;
+        } else {
+            for (int k = 0; k < take; ++k) {
+                uint8_t lp = st->lit_pos++;
+                uint8_t b = k_mp_icon_rle[st->lit_base + (lp >> 1)];
+                row[x++] = (uint8_t)((lp & 1u) ? (b & 0x0Fu) : (b >> 4));
+            }
+        }
+        st->rem = (uint8_t)(st->rem - (uint8_t)take);
+    }
+}
+
+static inline uint16_t darken_pressed_565(uint16_t c)
+{
+    uint32_t r = ((c >> 11) & 0x1Fu);
+    uint32_t g = ((c >> 5) & 0x3Fu);
+    uint32_t b = (c & 0x1Fu);
+    r = (r * 226u) >> 8;
+    g = (g * 226u) >> 8;
+    b = (b * 226u) >> 8;
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+static void model_icon(mp_canvas_t *c, mp_icon_id_t id, int x, int y, float s, uint16_t disc)
+{
+    uint16_t ink = MP_C_CARD;
+    if (id == MP_ICO_CUBE) {
+        /* Subdivide the three visible parallelograms in their own bases. */
+        const int basis[][4] = {{-33,-16,33,-16}, {-33,-16,0,36}, {33,-16,0,36}};
+        const uint16_t color[] = {MP_C_ORANGE, ink, MP_COLOR565(0x307ae5)};
+        for (int f = 0; f < 3; ++f) {
+            for (int i = 0; i < 9; ++i) {
+                float px[4], py[4];
+                for (int k = 0; k < 4; ++k) {
+                    float a = (i % 3 + (k == 1 || k == 2 ? .92f : .08f)) / 3.f;
+                    float b = (i / 3 + (k >= 2 ? .92f : .08f)) / 3.f;
+                    px[k] = x + s * (a * basis[f][0] + b * basis[f][2]);
+                    py[k] = y + s * (a * basis[f][1] + b * basis[f][3] - 2);
+                }
+                mp_gfx_fill_tri(c, px[0], py[0], px[1], py[1], px[2], py[2], color[f], 255);
+                mp_gfx_fill_tri(c, px[0], py[0], px[3], py[3], px[2], py[2], color[f], 255);
+            }
+        }
+        return;
+    }
+    /* Low coupe silhouette, split glazing, rear wing and two machined hubs. */
+    mp_gfx_line(c, x-36*s, y-13*s, x-22*s, y-12*s, 4*s, ink, 255);
+    mp_gfx_line(c, x-31*s, y-12*s, x-28*s, y-4*s, 4*s, ink, 255);
+    mp_gfx_fill_tri(c, x-30*s, y, x-10*s, y-18*s, x+7*s, y-18*s, ink, 255);
+    mp_gfx_fill_tri(c, x-30*s, y, x+7*s, y-18*s, x+31*s, y, ink, 255);
+    mp_gfx_line(c, x-6*s, y-17*s, x-8*s, y-5*s, 2.8f*s, disc, 255);
+    mp_gfx_fill_round_rect(c, x-37*s, y-6*s, 76*s, 20*s, 7*s, MP_C_ORANGE);
+    mp_gfx_line(c, x-29*s, y+13*s, x+32*s, y+13*s, 3*s, ink, 255);
+    mp_gfx_line(c, x+29*s, y-1*s, x+36*s, y+1*s, 3*s, disc, 255);
+    for (int i = -1; i <= 1; i += 2) {
+        int cx = x + i * 23*s;
+        mp_gfx_fill_circle(c, cx, y+12*s, 11*s, disc, 255);
+        mp_gfx_fill_circle(c, cx, y+12*s, 9.5f*s, ink, 255);
+        mp_gfx_fill_circle(c, cx, y+12*s, 4*s, disc, 255);
+    }
+}
+
+/* Vibe's eight teeth and orange hub, scaled to the Pocket launcher.
+ * Fold each octant onto the nearest tooth to keep the bevels symmetric. */
+static void settings_mark(mp_canvas_t *c, int cx, int cy, float scale,
+                          uint16_t ink, uint16_t paper, uint16_t accent)
+{
+    const float outer = 36.f * scale, corner = 3.2f * scale;
+    int radius = mp_iceilf(outer + 1);
+    mp_gfx_fill_circle(c, cx, cy, 28.f * scale, ink, 255);
+    for (int y = -radius; y < radius; ++y) {
+        for (int x = -radius; x < radius; ++x) {
+            float a = __builtin_fabsf(x + .5f), b = __builtin_fabsf(y + .5f);
+            float u = a > b ? a : b, v = a > b ? b : a;
+            if (v > u * .414214f) {
+                u = (a + b) * .707107f;
+                v = __builtin_fabsf(a - b) * .707107f;
+            }
+            if (u < 24.f * scale || v > 9.f * scale + 1.f) continue;
+            float dx = u - outer + corner;
+            float dy = v - (7.4f * scale + .13f * (outer - u)) + corner;
+            float edge = (dx > 0 && dy > 0 ? mp_sqrtf(dx * dx + dy * dy) :
+                          dx > dy ? dx : dy) - corner;
+            if (edge < .5f)
+                mp_gfx_pixel(c, cx + x, cy + y, ink, edge <= -.5f ? 255 : (uint8_t)((.5f - edge) * 255));
+        }
+    }
+    mp_gfx_fill_circle(c, cx, cy, 18.f * scale, paper, 255);
+    mp_gfx_fill_circle(c, cx, cy, 13.f * scale, accent, 255);
+    mp_gfx_fill_circle(c, cx, cy, 6.8f * scale, paper, 255);
+}
+
+void mp_icon_draw_medallion(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int diameter, bool pressed)
+{
+    if (!c || !c->pixels || diameter <= 0) return;
+    int idx = ((int)id >= 0 && (int)id < MP_ICO_COUNT) ? (int)id : (int)MP_ICO_SETTINGS;
+
+    int d = pressed ? (diameter * 93) / 100 : diameter;
+    float r = (float)d * 0.5f;
+    /* Official mosaico-ui off-white #FCFCFF circular disc (softly dimmed when pressed) */
+    uint16_t disc = pressed ? mp_rgb565_rgb(0xDD, 0xDF, 0xE4) : mp_rgb565_rgb(0xFC, 0xFC, 0xFF);
+    mp_gfx_fill_circle(c, (float)cx, (float)cy, r, disc, 255u);
+    if (id == MP_ICO_SETTINGS) {
+        const uint16_t ink = mp_rgb565_rgb(0x19, 0x18, 0x17);
+        settings_mark(c, cx, cy, d / 118.f, ink, disc, pressed ? darken_pressed_565(MP_C_ORANGE) : MP_C_ORANGE);
+        return;
+    }
+    if (id == MP_ICO_CUBE || id == MP_ICO_SUPERCAR) {
+        model_icon(c, id, cx, cy, d / 118.f, disc);
+        return;
+    }
+
+    uint16_t pal[16];
+    for (int i = 0; i < 16; ++i) {
+        pal[i] = pressed ? darken_pressed_565(k_mp_icon_pal[idx][i]) : k_mp_icon_pal[idx][i];
+    }
+
+    int clip_x0 = c->clip.x0;
+    int clip_y0 = c->clip.y0;
+    int clip_x1 = c->clip.x1;
+    int clip_y1 = c->clip.y1;
+    if (clip_x0 < 0) clip_x0 = 0;
+    if (clip_y0 < 0) clip_y0 = 0;
+    if (clip_x1 > c->width) clip_x1 = c->width;
+    if (clip_y1 > c->height) clip_y1 = c->height;
+
+    icon_rle_stream_t st;
+    icon_stream_init(&st, idx);
+    uint8_t src_row[MP_ICON_SPR_W];
+
+    if (d == 118) {
+        /* Fast exact 1:1 native scanline blit centered at (cx, cy) */
+        int ox = cx - (MP_ICON_SPR_W / 2);
+        int oy = cy - (MP_ICON_SPR_H / 2);
+        int sy0 = (clip_y0 > oy) ? (clip_y0 - oy) : 0;
+        int sy1 = (clip_y1 < oy + MP_ICON_SPR_H) ? (clip_y1 - oy) : MP_ICON_SPR_H;
+        int sx0 = (clip_x0 > ox) ? (clip_x0 - ox) : 0;
+        int sx1 = (clip_x1 < ox + MP_ICON_SPR_W) ? (clip_x1 - ox) : MP_ICON_SPR_W;
+        if (sy0 >= sy1 || sx0 >= sx1) return;
+        for (int sy = 0; sy < sy1; ++sy) {
+            icon_stream_row(&st, src_row);
+            if (sy < sy0) continue;
+            uint16_t *dst_line = c->pixels + (size_t)(oy + sy) * (size_t)c->width;
+            for (int sx = sx0; sx < sx1; ++sx) {
+                uint8_t pi = src_row[sx];
+                if (pi != 0u) dst_line[ox + sx] = pal[pi];
+            }
+        }
+        return;
+    }
+
+    /* Clean proportional scanline blit for pressed (109px), Quick Switcher (76px), List View (62px) */
+    int dst_w = (MP_ICON_SPR_W * d + 59) / 118;
+    int dst_h = (MP_ICON_SPR_H * d + 59) / 118;
+    if (dst_w < 8) dst_w = 8;
+    if (dst_h < 8) dst_h = 8;
+    int ox = cx - (dst_w / 2);
+    int oy = cy - (dst_h / 2);
+
+    int dy0 = (clip_y0 > oy) ? (clip_y0 - oy) : 0;
+    int dy1 = (clip_y1 < oy + dst_h) ? (clip_y1 - oy) : dst_h;
+    int dx0 = (clip_x0 > ox) ? (clip_x0 - ox) : 0;
+    int dx1 = (clip_x1 < ox + dst_w) ? (clip_x1 - ox) : dst_w;
+    if (dy0 >= dy1 || dx0 >= dx1) return;
+
+    uint32_t step_x = (dst_w <= 2048)
+        ? ((((uint32_t)MP_ICON_SPR_W << 16) + (uint32_t)dst_w - 1u) / (uint32_t)dst_w)
+        : (((uint32_t)MP_ICON_SPR_W << 16) / (uint32_t)dst_w);
+    uint32_t sx_start = (uint32_t)dx0 * step_x;
+
+    int cur_sy = -1;
+    for (int dy = dy0; dy < dy1; ++dy) {
+        int want_sy = (dy * MP_ICON_SPR_H) / dst_h;
+        while (cur_sy < want_sy) {
+            icon_stream_row(&st, src_row);
+            cur_sy++;
+        }
+        uint16_t *dst_line = c->pixels + (size_t)(oy + dy) * (size_t)c->width + ox;
+        uint32_t sx_q16 = sx_start;
+        for (int dx = dx0; dx < dx1; ++dx) {
+            uint8_t pi = src_row[sx_q16 >> 16];
+            if (pi != 0u) dst_line[dx] = pal[pi];
+            sx_q16 += step_x;
+        }
+    }
+}
+
+/* Monochrome/duotone inline glyphs used inside Settings rows & Control Center circles. */
+void mp_icon_draw_glyph(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int size,
+                        uint16_t ink, uint16_t accent)
+{
+    float s = (float)size / 56.0f;
+    float fcx = (float)cx;
+    float fcy = (float)cy;
+
+    switch (id) {
+    case MP_ICO_XIAOZHI:
+        /* Clean 5-bar symmetrical voice-wave + floating top-right AI spark dot (no bloated disc) */
+        mp_gfx_fill_round_rect(c, (int)(fcx - 18.0f * s), (int)(fcy - 6.0f * s),  (int)(5.0f * s), (int)(12.0f * s), (int)(2.5f * s), ink);
+        mp_gfx_fill_round_rect(c, (int)(fcx - 10.2f * s), (int)(fcy - 12.5f * s), (int)(5.0f * s), (int)(25.0f * s), (int)(2.5f * s), ink);
+        mp_gfx_fill_round_rect(c, (int)(fcx - 2.5f * s),  (int)(fcy - 18.5f * s), (int)(5.0f * s), (int)(37.0f * s), (int)(2.5f * s), accent);
+        mp_gfx_fill_round_rect(c, (int)(fcx + 5.2f * s),  (int)(fcy - 12.5f * s), (int)(5.0f * s), (int)(25.0f * s), (int)(2.5f * s), ink);
+        mp_gfx_fill_round_rect(c, (int)(fcx + 13.0f * s), (int)(fcy - 6.0f * s),  (int)(5.0f * s), (int)(12.0f * s), (int)(2.5f * s), ink);
+        mp_gfx_fill_circle(c, fcx + 15.5f * s, fcy - 16.0f * s, 3.2f * s, accent, 255u);
+        break;
+
+    case MP_ICO_LIGHT:
+        /* Compact crisp studio sun ring + 8 short tapered rays */
+        mp_gfx_stroke_circle(c, fcx, fcy, 8.2f * s, 2.8f * s, ink, 255u);
+        mp_gfx_fill_circle(c, fcx, fcy, 3.0f * s, accent, 255u);
+        for (int i = 0; i < 8; ++i) {
+            float a = (float)i * (6.283185f / 8.0f);
+            float ca = mp_cosf(a), sa = mp_sinf(a);
+            uint16_t rcol = (i == 0 || i == 6) ? accent : ink;
+            mp_gfx_line(c, fcx + ca * 12.8f * s, fcy + sa * 12.8f * s,
+                        fcx + ca * 17.8f * s, fcy + sa * 17.8f * s, 2.8f * s, rcol, 255u);
+        }
+        break;
+
+    default:
+        mp_icon_draw_medallion(c, id, cx, cy, size, false);
+        break;
+    }
+}
+
+void mp_icon_wifi(mp_canvas_t *c, int cx, int cy, int size, uint16_t col, bool connected)
+{
+    float s = (float)size / 24.0f;
+    uint8_t a = connected ? 255u : 90u;
+    mp_gfx_arc(c, (float)cx, (float)cy + 7 * s, 14.0f * s, 2.6f * s, -45.0f, 90.0f, col, a);
+    mp_gfx_arc(c, (float)cx, (float)cy + 7 * s, 9.0f * s, 2.6f * s, -45.0f, 90.0f, col, a);
+    mp_gfx_fill_circle(c, (float)cx, (float)cy + 6 * s, 2.4f * s, col, a);
+}
+
+void mp_icon_battery(mp_canvas_t *c, int x, int y, uint8_t pct, bool charging, uint16_t col)
+{
+    if (pct > 100u) pct = 100u;
+    mp_gfx_stroke_round_rect(c, x, y, 30, 16, 4, 2, col, 220);
+    mp_gfx_fill_rect(c, x + 31, y + 5, 3, 6, col);
+    int fw = (int)((22u * pct + 50u) / 100u);
+    if (fw < 2 && pct > 0u) fw = 2;
+    uint16_t fill = charging ? MP_C_OK : (pct <= 15u ? MP_C_ORANGE : col);
+    if (fw > 0) mp_gfx_fill_round_rect(c, x + 4, y + 4, fw, 8, 2, fill);
+}
+
+void mp_icon_mute(mp_canvas_t *c, int cx, int cy, int size, uint16_t col, bool muted)
+{
+    float s = (float)size / 32.0f;
+    mp_gfx_fill_circle(c, (float)cx, (float)cy - 3 * s, 7.5f * s, col, 255);
+    mp_gfx_fill_round_rect(c, (int)(cx - 10 * s), (int)(cy + 3 * s), (int)(20 * s), (int)(4 * s), 2, col);
+    mp_gfx_fill_circle(c, (float)cx, (float)cy + 9 * s, 3.2f * s, col, 255);
+    if (muted) {
+        mp_gfx_line(c, cx - 12 * s, cy - 11 * s, cx + 12 * s, cy + 11 * s, 3.4f * s, MP_C_WHITE, 255);
+    }
+}
+
+void mp_icon_vibrate(mp_canvas_t *c, int cx, int cy, int size, uint16_t col)
+{
+    float s = (float)size / 32.0f;
+    mp_gfx_fill_round_rect(c, (int)(cx - 6 * s), (int)(cy - 10 * s), (int)(12 * s), (int)(20 * s), (int)(3 * s), col);
+    mp_gfx_line(c, cx - 11 * s, cy - 6 * s, cx - 11 * s, cy + 6 * s, 2.6f * s, col, 255);
+    mp_gfx_line(c, cx + 11 * s, cy - 6 * s, cx + 11 * s, cy + 6 * s, 2.6f * s, col, 255);
+    mp_gfx_line(c, cx - 15 * s, cy - 3 * s, cx - 15 * s, cy + 3 * s, 2.2f * s, col, 185);
+    mp_gfx_line(c, cx + 15 * s, cy - 3 * s, cx + 15 * s, cy + 3 * s, 2.2f * s, col, 185);
+}
+
+void mp_icon_sun(mp_canvas_t *c, int cx, int cy, int size, uint16_t col)
+{
+    float s = (float)size / 32.0f;
+    mp_gfx_fill_circle(c, (float)cx, (float)cy, 6.2f * s, col, 255);
+    for (int i = 0; i < 8; ++i) {
+        float a = (float)i * (6.283185f / 8.0f);
+        float ca = mp_cosf(a), sa = mp_sinf(a);
+        mp_gfx_line(c, cx + ca * 9.5f * s, cy + sa * 9.5f * s,
+                    cx + ca * 13.5f * s, cy + sa * 13.5f * s, 2.8f * s, col, 255);
+    }
+}
+
+void mp_icon_volume(mp_canvas_t *c, int cx, int cy, int size, uint16_t col)
+{
+    float s = (float)size / 32.0f;
+    mp_gfx_fill_round_rect(c, (int)(cx - 12 * s), (int)(cy - 5 * s), (int)(7 * s), (int)(10 * s), 2, col);
+    mp_gfx_fill_tri(c, cx - 6 * s, cy - 5 * s, cx + 2 * s, cy - 11 * s, cx + 2 * s, cy + 11 * s, col, 255);
+    mp_gfx_fill_tri(c, cx - 6 * s, cy - 5 * s, cx - 6 * s, cy + 5 * s, cx + 2 * s, cy + 11 * s, col, 255);
+    mp_gfx_arc(c, (float)cx + 2 * s, (float)cy, 7.0f * s, 2.6f * s, 45.0f, 90.0f, col, 255);
+    mp_gfx_arc(c, (float)cx + 2 * s, (float)cy, 12.0f * s, 2.6f * s, 45.0f, 90.0f, col, 205);
+}
+
+void mp_icon_moon(mp_canvas_t *c, int cx, int cy, int size, uint16_t col)
+{
+    float s = (float)size / 32.0f;
+    mp_gfx_arc(c, (float)cx, (float)cy, 9.5f * s, 5.5f * s, 110.0f, 220.0f, col, 255);
+}
+
+void mp_icon_chevron_left(mp_canvas_t *c, int cx, int cy, int size, uint16_t col)
+{
+    float s = (float)size / 24.0f;
+    mp_gfx_line(c, cx + 4 * s, cy - 8 * s, cx - 4 * s, (float)cy, 3.0f * s, col, 255);
+    mp_gfx_line(c, cx - 4 * s, (float)cy, cx + 4 * s, cy + 8 * s, 3.0f * s, col, 255);
+}
+
+void mp_icon_chevron_right(mp_canvas_t *c, int cx, int cy, int size, uint16_t col)
+{
+    float s = (float)size / 24.0f;
+    mp_gfx_line(c, cx - 4 * s, cy - 8 * s, cx + 4 * s, (float)cy, 3.0f * s, col, 255);
+    mp_gfx_line(c, cx + 4 * s, (float)cy, cx - 4 * s, cy + 8 * s, 3.0f * s, col, 255);
+}
+
+void mp_icon_play_pause(mp_canvas_t *c, int cx, int cy, int size, uint16_t col, bool playing)
+{
+    float s = (float)size / 32.0f;
+    if (playing) {
+        mp_gfx_fill_round_rect(c, (int)(cx - 7 * s), (int)(cy - 9 * s), (int)(5 * s), (int)(18 * s), 2, col);
+        mp_gfx_fill_round_rect(c, (int)(cx + 2 * s), (int)(cy - 9 * s), (int)(5 * s), (int)(18 * s), 2, col);
+    } else {
+        mp_gfx_fill_tri(c, cx - 6 * s, cy - 10 * s, cx - 6 * s, cy + 10 * s, cx + 10 * s, (float)cy, col, 255);
+    }
+}
+
+void mp_icon_flip(mp_canvas_t *c, int cx, int cy, int size, uint16_t col)
+{
+    float s = (float)size / 32.0f;
+    mp_gfx_stroke_round_rect(c, (int)(cx - 10 * s), (int)(cy - 6 * s), (int)(20 * s), (int)(12 * s), (int)(4 * s), 2, col, 255);
+    mp_gfx_arc(c, (float)cx, (float)cy, 13.0f * s, 2.5f * s, -40.0f, 120.0f, col, 225);
+}
+
+void mp_icon_aod(mp_canvas_t *c, int cx, int cy, int size, uint16_t col)
+{
+    float s = (float)size / 32.0f;
+    mp_gfx_stroke_circle(c, (float)cx, (float)cy, 11.0f * s, 2.8f * s, col, 255);
+    mp_gfx_line(c, (float)cx, (float)cy, (float)cx, cy - 6.0f * s, 2.6f * s, col, 255);
+    mp_gfx_line(c, (float)cx, (float)cy, cx + 5.0f * s, (float)cy, 2.6f * s, col, 255);
+}
+
+void mp_icon_mic(mp_canvas_t *c, int cx, int cy, int size, uint16_t col)
+{
+    float s = (float)size / 32.0f;
+    mp_gfx_fill_round_rect(c, (int)(cx - 5 * s), (int)(cy - 12 * s), (int)(10 * s), (int)(16 * s), (int)(5 * s), col);
+    mp_gfx_arc(c, (float)cx, (float)cy + 1 * s, 9.0f * s, 2.5f * s, 90.0f, 180.0f, col, 255);
+    mp_gfx_line(c, (float)cx, cy + 10 * s, (float)cx, cy + 14 * s, 2.5f * s, col, 255);
+    mp_gfx_line(c, cx - 5 * s, cy + 14 * s, cx + 5 * s, cy + 14 * s, 2.5f * s, col, 255);
+}

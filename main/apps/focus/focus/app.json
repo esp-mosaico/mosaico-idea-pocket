@@ -1,0 +1,11 @@
+{
+  "id": 6,
+  "slug": "focus",
+  "zh": "专注",
+  "en": "Focus",
+  "icon": "focus",
+  "symbol": "mp_app_focus",
+  "order": 26,
+  "category": 4,
+  "template": "control"
+}

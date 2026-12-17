@@ -1,0 +1,23 @@
+NASA Media Usage Guidelines — Public Domain Summary (LicenseRef-NASA-Public-Domain)
+
+Applies to:
+  - main/generated/mp_earth_tex.h (derived from NASA Earth Observatory Blue Marble: Next Generation)
+
+Source & Credit:
+  Reto Stöckli / NASA Earth Observatory
+  https://visibleearth.nasa.gov/collection/1484/blue-marble
+
+Terms Summary:
+  NASA content (images, audio, video, and data files) used in Mosaico Pocket is
+  generally not subject to copyright in the United States and is provided under
+  the NASA Media Usage Guidelines:
+  https://www.nasa.gov/nasa-brand-center/images-and-media/
+
+  - May be used for educational, informational, and commercial purposes without
+    prior NASA permission, provided the material is not used to state or imply
+    endorsement by NASA.
+  - NASA should be acknowledged as the source of the material.
+  - This license does not grant permission to use NASA logos, insignia, or
+    official identifiers, none of which are included in this repository.
+  - For official and current terms, consult the NASA Media Usage Guidelines URL
+    linked above.

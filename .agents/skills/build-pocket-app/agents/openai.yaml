@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pocket App 开发"
+  short_description: "开发和审查 Pocket 原生 App，验证双语界面、交互及系统服务"
+  default_prompt: "使用 $build-pocket-app 实现指定的 Pocket 原生 App 功能，并验证受影响的流程。"

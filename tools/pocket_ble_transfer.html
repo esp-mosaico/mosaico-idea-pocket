@@ -1,0 +1,151 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mosaico Pocket · 蓝牙 BLE 传输助手</title>
+<style>
+:root{--bg:#090A0B;--card:#15171B;--bd:#2A2E36;--tx:#F3F4F2;--sub:#9AA0A8;--ac:#FF4C01;--ok:#4ADE80;--red:#EF4444}
+*{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif}
+body{background:var(--bg);color:var(--tx);padding:20px;max-width:640px;margin:0 auto}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.brand{display:flex;align-items:center;gap:8px;font-size:19px;font-weight:700}
+.dot{width:10px;height:10px;border-radius:3px;background:var(--ac)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:14px}
+.btn{border:none;border-radius:10px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer;background:var(--ac);color:#fff}
+.btn.sec{background:#242830;color:var(--tx)}
+.btn.del{background:#2A1618;color:var(--red);padding:6px 10px;font-size:12px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--bd)}
+.row:first-child{border-top:none}
+.sub{font-size:12px;color:var(--sub)}
+.bar{height:6px;background:#1E2128;border-radius:4px;overflow:hidden;margin-top:10px}
+.bar>i{display:block;height:100%;background:var(--ac);width:0%;transition:width .15s}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>Mosaico Pocket · 蓝牙 BLE 传输</div>
+  <button class="btn sec" id="btnRefresh" style="display:none" onclick="reqList()">刷新</button>
+</header>
+<div class="card">
+  <div style="display:flex;gap:10px">
+    <button class="btn" style="flex:1" onclick="connectBle()">连接 Mosaico-Pocket 蓝牙</button>
+    <button class="btn sec" id="btnDisc" style="display:none" onclick="disconnectBle()">断开</button>
+  </div>
+  <p id="log" class="sub" style="margin-top:10px">请在设备端打开「留声相册 → ⋯ → 从手机接收 → 蓝牙 BLE」开启广播，再点上方按钮连接（支持 Chrome / Edge / Android Chrome / iOS Bluefy）。</p>
+  <div class="bar"><i id="prog"></i></div>
+</div>
+<div id="files"></div>
+<script>
+const SVC='4d500001-504f-434b-4554-5452414e5346';
+const CTL='4d500002-504f-434b-4554-5452414e5346';
+const DAT='4d500003-504f-434b-4554-5452414e5346';
+const $=id=>document.getElementById(id);
+let bleDev=null,bleCtl=null,bleDat=null,mode='',listChunks=[],rxBuf=null,rxName='',rxTot=0,rxGot=0;
+function fmtKb(b){return b>=1048576?(b/1048576).toFixed(2)+' MB':(b/1024).toFixed(1)+' KB';}
+async function connectBle(){
+  if(!navigator.bluetooth){$('log').textContent='当前浏览器不支持 Web Bluetooth API。';return;}
+  try{
+    $('log').textContent='正在扫描 Mosaico-Pocket...';
+    bleDev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Mosaico-Pocket'}],optionalServices:[SVC]});
+    const srv=await bleDev.gatt.connect();
+    const svc=await srv.getPrimaryService(SVC);
+    if(bleCtl)bleCtl.removeEventListener('characteristicvaluechanged',onCtl);
+    if(bleDat)bleDat.removeEventListener('characteristicvaluechanged',onDat);
+    bleCtl=await svc.getCharacteristic(CTL);
+    bleDat=await svc.getCharacteristic(DAT);
+    await bleCtl.startNotifications();
+    await bleDat.startNotifications();
+    bleCtl.addEventListener('characteristicvaluechanged',onCtl);
+    bleDat.addEventListener('characteristicvaluechanged',onDat);
+    $('btnRefresh').style.display='';
+    $('btnDisc').style.display='';
+    await reqList();
+  }catch(e){$('log').textContent='连接失败或已取消: '+e;}
+}
+function disconnectBle(){if(bleDev&&bleDev.gatt.connected)bleDev.gatt.disconnect();$('log').textContent='已断开蓝牙';}
+async function reqList(){
+  if(!bleCtl)return;
+  mode='list';listChunks=[];$('prog').style.width='0%';
+  $('log').textContent='正在读取 SPI NAND 文件清单...';
+  await bleCtl.writeValue(new TextEncoder().encode('LIST'));
+}
+async function getFile(kind,name){
+  if(!bleCtl)return;
+  $('prog').style.width='0%';
+  await bleCtl.writeValue(new TextEncoder().encode('GET '+kind+':'+name));
+}
+async function delFile(kind,name){
+  if(!bleCtl||!confirm('确定从设备 NAND 删除 '+name+' ?'))return;
+  await bleCtl.writeValue(new TextEncoder().encode('DEL '+kind+':'+name));
+  setTimeout(reqList,300);
+}
+function onCtl(ev){
+  const txt=new TextDecoder().decode(ev.target.value);
+  try{
+    const j=JSON.parse(txt);
+    if(j.list_done){
+      const raw=new Uint8Array(listChunks.reduce((a,b)=>a+b.length,0));
+      let o=0;for(const c of listChunks){raw.set(c,o);o+=c.length;}
+      const d=JSON.parse(new TextDecoder().decode(raw));
+      renderList(d);
+      $('log').textContent=`已连接 · NAND ${(d.nand.used_kb/1024).toFixed(1)}/${(d.nand.total_kb/1024).toFixed(0)} MB · 照片 ${d.photos.length} · 录音 ${d.echos.length}`;
+    }else if(j.ok&&Number.isInteger(j.size)&&j.size>0&&j.size<=1048576&&/^[A-Za-z0-9_-]{1,27}\.(jpg|wav)$/.test(String(j.name||''))){
+      mode='file';rxName=j.name;rxTot=j.size;rxGot=0;rxBuf=new Uint8Array(j.size);
+      $('log').textContent=`正在通过蓝牙接收 ${rxName} (${fmtKb(rxTot)})...`;
+    }else if(j.ok&&j.size){
+      $('log').textContent='拒绝异常文件名或大小';
+    }else if(j.done&&rxBuf){
+      if(rxGot!==rxTot){$('log').textContent=`接收不完整 (${rxGot}/${rxTot} B)，已放弃`;rxBuf=null;return;}
+      const mime=rxName.endsWith('.wav')?'audio/wav':'image/jpeg';
+      const blob=new Blob([rxBuf],{type:mime});
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement('a');a.href=url;a.download=rxName;a.click();
+      setTimeout(()=>URL.revokeObjectURL(url),10000);
+      $('prog').style.width='100%';
+      $('log').textContent=`接收完成: ${rxName} (${fmtKb(rxTot)}, CRC32 ${j.crc32})`;
+      rxBuf=null;
+    }else if(j.err){$('log').textContent='设备返回错误: '+j.err;}
+  }catch(_){}
+}
+function onDat(ev){
+  const v=ev.target.value;
+  const u=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+  if(mode==='list'){listChunks.push(u.slice(0));}
+  else if(mode==='file'&&rxBuf&&u.length>4){
+    const off=(u[0]|(u[1]<<8)|(u[2]<<16)|(u[3]<<24))>>>0;
+    const pl=u.subarray(4);
+    if(off+pl.length<=rxBuf.length){
+      rxBuf.set(pl,off);rxGot+=pl.length;
+      const pct=Math.min(100,Math.round(rxGot*100/rxTot));
+      $('prog').style.width=pct+'%';
+      $('log').textContent=`正在接收 ${rxName}: ${pct}% (${fmtKb(rxGot)} / ${fmtKb(rxTot)})`;
+    }
+  }
+}
+function mkEl(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;}
+function mkSection(title,items,emptyText,kind,labelFn,subFn){
+  const card=mkEl('div','card');
+  const hd=mkEl('div','',`${title} (${items.length})`);hd.style.cssText='font-weight:700;margin-bottom:6px';card.appendChild(hd);
+  if(!items.length){card.appendChild(mkEl('div','sub',emptyText));return card;}
+  for(const it of items){
+    const row=mkEl('div','row');
+    const info=mkEl('div');info.append(mkEl('div','',labelFn(it)),mkEl('div','sub',subFn(it)));
+    const acts=mkEl('div');acts.style.cssText='display:flex;gap:6px';
+    const dl=mkEl('button','btn','蓝牙下载');dl.style.cssText='padding:6px 12px;font-size:12px';dl.addEventListener('click',()=>getFile(kind,it.name));
+    const rm=mkEl('button','btn del','删');rm.addEventListener('click',()=>delFile(kind,it.name));
+    acts.append(dl,rm);row.append(info,acts);card.appendChild(row);
+  }
+  return card;
+}
+function renderList(d){
+  const root=$('files');root.textContent='';
+  root.append(
+    mkSection('相册照片',d.photos,'暂无照片','P',p=>String(p.name),p=>`${p.w}×${p.h} · ${fmtKb(p.bytes)}`),
+    mkSection('留声机录音',d.echos,'暂无录音','E',e=>`CH 0${e.slot} · ${e.name}`,e=>`${(e.ds/10).toFixed(1)}s · ${fmtKb(e.bytes)}`)
+  );
+}
+</script>
+</body>
+</html>

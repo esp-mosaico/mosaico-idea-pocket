@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "app_private.h"
+#include <stdio.h>
+#include <string.h>
+
+bool @SLUG@_mcp(mp_ctx_t *ctx, void *state, const char *action, int32_t number,
+                const char *text, char *reply, size_t cap)
+{
+    (void)ctx; (void)number; (void)text;
+    if (!action || strcmp(action, "status") || !reply || !cap) return false;
+    int n = snprintf(reply, cap, "{\"value\":%u}", ((app_state_t *)state)->value);
+    return n > 0 && (size_t)n < cap;
+}

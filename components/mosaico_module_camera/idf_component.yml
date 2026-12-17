@@ -1,0 +1,11 @@
+version: "1.0.0"
+description: Managed DVP camera module for ESP-Mosaico
+license: "Apache-2.0"
+
+targets:
+  - esp32s31
+
+dependencies:
+  espressif/esp_video:
+    version: "==2.5.0"
+    public: true
