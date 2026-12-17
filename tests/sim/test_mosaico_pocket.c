@@ -2255,6 +2255,118 @@ static void test_multitasking(void)
     printf("[PASS] multitasking: 36 apps x 3 cycles, cards, tasks, restore, voice, MCP\n");
 }
 
+static void test_christmas_easter_egg(void)
+{
+    mp_sensors_t probe = {0};
+    assert(!mp_is_christmas(NULL));
+    assert(!mp_is_christmas(&probe));
+    probe.month = 11; probe.day = 25; assert(!mp_is_christmas(&probe));
+    probe.month = 12; probe.day = 17; assert(!mp_is_christmas(&probe));
+    probe.month = 12; probe.day = 24; assert(!mp_is_christmas(&probe));
+    probe.month = 12; probe.day = 26; assert(!mp_is_christmas(&probe));
+    probe.month = 12; probe.day = 25; assert(mp_is_christmas(&probe));
+
+    mp_store_t st;
+    mp_store_defaults(&st);
+    mp_shell_t *sh = (mp_shell_t *)calloc(1, sizeof(mp_shell_t));
+    size_t npx = (size_t)MP_LCD_W * (size_t)MP_LCD_H;
+    uint16_t *px = (uint16_t *)calloc(npx, sizeof(uint16_t));
+    uint16_t *ref = (uint16_t *)calloc(npx, sizeof(uint16_t));
+    assert(sh && px && ref);
+    mp_canvas_t fb;
+    mp_canvas_init(&fb, px, MP_LCD_W, MP_LCD_H);
+    mp_shell_init(sh, &st, NULL);
+    sh->sensors.year = 2026;
+    sh->sensors.month = 12;
+    sh->sensors.day = 24;
+    sh->sensors.hour = 10;
+    sh->sensors.minute = 9;
+    sh->sensors.second = 36;
+    mp_shell_go_home(sh);
+    mp_shell_tick(sh, 1000u, 33u);
+    mp_shell_render(sh, &fb);
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    /* Non-Christmas idle tick within same second must stay clean (0 extra redraws). */
+    sh->dirty = false;
+    mp_shell_tick(sh, 1033u, 33u);
+    assert(!sh->dirty);
+
+    /* Switch to Dec 25: Santa hats + animated falling snow on Home. */
+    sh->sensors.day = 25;
+    mp_shell_tick(sh, 1066u, 33u);
+    assert(sh->dirty);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    /* Sample upper-right crown region of center Home dock medallion (cx=240, cy=350, r=59). */
+    int red_px = 0;
+    for (int y = 276; y <= 298; ++y) {
+        for (int x = 246; x <= 298; ++x) {
+            uint16_t c = px[(size_t)y * MP_LCD_W + (size_t)x];
+            uint32_t r = (c >> 11) & 0x1Fu, g = (c >> 5) & 0x3Fu, b = c & 0x1Fu;
+            if (r >= 20u && g <= 18u && b <= 10u) red_px++;
+        }
+    }
+    assert(red_px > 40);
+
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    /* Hero card top-edge snow cap (y=61..65 along x=100..380) renders bright white pixels. */
+    int snow_px = 0;
+    for (int x = 100; x <= 380; x += 2) {
+        uint16_t c = px[63u * MP_LCD_W + (size_t)x];
+        if (((c >> 11) & 0x1Fu) >= 24u && ((c >> 5) & 0x3Fu) >= 48u && (c & 0x1Fu) >= 24u) snow_px++;
+    }
+    assert(snow_px > 100);
+
+    /* Shake on Home triggers 2.2s snow-globe burst and accelerates snow boost counter. */
+    sh->sensors.imu_valid = true;
+    sh->sensors.raw_ax_g = 2.6f;
+    sh->sensors.raw_ay_g = 0.0f;
+    sh->sensors.raw_az_g = 0.0f;
+    sh->dirty = false;
+    mp_shell_tick(sh, 1866u, 50u);
+    assert(sh->dirty && sh->home_snow_burst_until_ms == 1866u + 2200u);
+    uint32_t boost_after = sh->home_snow_boost_ms;
+    assert(boost_after > 0u);
+    sh->sensors.raw_ax_g = 0.0f;
+    sh->sensors.raw_az_g = 1.0f;
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    /* After burst expires, boost_ms stops growing. */
+    mp_shell_tick(sh, 4200u, 33u);
+    uint32_t settled = sh->home_snow_boost_ms;
+    mp_shell_tick(sh, 4233u, 33u);
+    assert(sh->home_snow_boost_ms == settled);
+
+    /* Tapping Hero card toggles away from the Christmas greeting to default status (mode 2). */
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    sh->home_hero_mode = 2;
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    sh->home_hero_mode = 0;
+
+    /* Desktop pages (incl. cube & supercar) and list view cache invalidation across Dec 24 -> 25. */
+    for (int p = 0; p < mp_layout_pages(&st); ++p) {
+        mp_shell_open_desktop(sh, p);
+        mp_shell_render(sh, &fb);
+    }
+    st.desktop_list_mode = 1;
+    sh->sensors.day = 24;
+    mp_shell_tick(sh, 2000u, 33u);
+    mp_shell_render(sh, &fb);
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    sh->sensors.day = 25;
+    mp_shell_tick(sh, 2033u, 33u);
+    assert(!sh->last_fb_clean && sh->dirty);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+
+    mp_shell_deinit(sh);
+    free(ref);
+    free(px);
+    free(sh);
+    printf("[PASS] christmas_easter_egg\n");
+}
+
 int main(void)
 {
     setenv("MP_MARKET_OFFLINE_TEST", "1", 0);
@@ -2287,6 +2399,7 @@ int main(void)
     test_realtime_stock_market();
     test_stock_voice();
     test_app_gesture_sweep();
+    test_christmas_easter_egg();
     assert(mp_storage_init());
     mp_storage_wipe_pocket();
     mp_storage_deinit();

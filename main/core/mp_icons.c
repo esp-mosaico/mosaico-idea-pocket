@@ -162,7 +162,140 @@ static void settings_mark(mp_canvas_t *c, int cx, int cy, float scale,
     mp_gfx_fill_circle(c, cx, cy, 6.8f * scale, paper, 255);
 }
 
-void mp_icon_draw_medallion(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int diameter, bool pressed)
+static bool s_icons_christmas = false;
+
+void mp_icons_set_christmas(bool enabled)
+{
+    s_icons_christmas = enabled;
+}
+
+static void cubic_bez(float x0, float y0, float x1, float y1,
+                      float x2, float y2, float x3, float y3,
+                      float t, float *ox, float *oy)
+{
+    float u = 1.0f - t;
+    float u2 = u * u;
+    float t2 = t * t;
+    float b0 = u2 * u;
+    float b1 = 3.0f * u2 * t;
+    float b2 = 3.0f * u * t2;
+    float b3 = t2 * t;
+    *ox = b0 * x0 + b1 * x1 + b2 * x2 + b3 * x3;
+    *oy = b0 * y0 + b1 * y1 + b2 * y2 + b3 * y3;
+}
+
+static void draw_santa_hat(mp_canvas_t *c, int cx, int cy, int diameter, bool pressed)
+{
+    if (!c || !c->pixels || diameter < 28) return;
+    const float r = (float)diameter * 0.5f;
+    const float fx = (float)cx;
+    const float fy = (float)cy;
+    float rim_pad = 0.020f * r;
+    if (rim_pad < 1.0f) rim_pad = 1.0f;
+
+    uint16_t red_hi = mp_rgb565_rgb(0xF4, 0x4A, 0x3E);
+    uint16_t red_mid = mp_rgb565_rgb(0xDA, 0x22, 0x24);
+    uint16_t red_dark = mp_rgb565_rgb(0xA4, 0x15, 0x19);
+    uint16_t fur_rim = mp_rgb565_rgb(0xBC, 0xC4, 0xD0);
+    uint16_t fur_fill = mp_rgb565_rgb(0xFC, 0xFC, 0xFF);
+    const uint16_t shadow = mp_rgb565_rgb(0x16, 0x18, 0x1E);
+    if (pressed) {
+        red_hi = darken_pressed_565(red_hi);
+        red_mid = darken_pressed_565(red_mid);
+        red_dark = darken_pressed_565(red_dark);
+        fur_rim = darken_pressed_565(fur_rim);
+        fur_fill = darken_pressed_565(fur_fill);
+    }
+
+    /* Soft contact shadow on the white medallion disc so the white fur brim reads cleanly. */
+    float puff_x[7], puff_y[7], puff_r[7];
+    for (int i = 0; i < 7; ++i) {
+        float t = (float)i / 6.0f;
+        float s = t * 2.0f - 1.0f;
+        float arch = (1.0f - s * s) * 0.044f;
+        puff_x[i] = fx + (-0.07f + t * 0.86f + arch * 0.50f) * r;
+        puff_y[i] = fy + (-1.02f + t * 0.50f - arch * 0.86f) * r;
+        puff_r[i] = r * (0.095f + (1.0f - s * s) * 0.018f);
+        mp_gfx_fill_circle(c, puff_x[i] - 0.048f * r, puff_y[i] + 0.075f * r, puff_r[i] * 0.96f, shadow, 52u);
+        mp_gfx_fill_circle(c, puff_x[i] - 0.075f * r, puff_y[i] + 0.115f * r, puff_r[i] * 0.92f, shadow, 22u);
+    }
+    const float pom_x = fx + 0.96f * r;
+    const float pom_y = fy - 0.72f * r;
+    const float pom_r = 0.124f * r;
+    mp_gfx_fill_circle(c, pom_x - 0.025f * r, pom_y + 0.045f * r, pom_r * 1.02f, shadow, 52u);
+
+    /* Smooth cubic-Bezier arch staying <= 1.25*r above cy so Hero card, headers & list rows stay clear. */
+    float ax[11], ay[11];
+    for (int i = 0; i <= 10; ++i) {
+        cubic_bez(fx - 0.01f * r, fy - 1.01f * r,
+                  fx + 0.34f * r, fy - 1.42f * r,
+                  fx + 0.86f * r, fy - 1.28f * r,
+                  fx + 0.98f * r, fy - 0.75f * r,
+                  (float)i * 0.1f, &ax[i], &ay[i]);
+    }
+    const float an_x = fx + 0.37f * r, an_y = fy - 0.81f * r;
+    const float in_x = fx + 0.63f * r, in_y = fy - 0.84f * r;
+    const float br_x = fx + 0.72f * r, br_y = fy - 0.58f * r;
+    for (int i = 0; i < 6; ++i) {
+        mp_gfx_fill_tri(c, an_x, an_y, ax[i], ay[i], ax[i + 1], ay[i + 1], red_mid, 255u);
+    }
+    mp_gfx_fill_tri(c, an_x, an_y, ax[6], ay[6], in_x, in_y, red_mid, 255u);
+    mp_gfx_fill_tri(c, an_x, an_y, in_x, in_y, br_x, br_y, red_mid, 255u);
+    mp_gfx_fill_tri(c, fx + 0.49f * r, fy - 0.74f * r, in_x, in_y, br_x, br_y, red_dark, 255u);
+
+    /* Subtle lit highlight ribbon tucked along the upper-left curve. */
+    float hx_prev = ax[1] + (an_x - ax[1]) * 0.28f;
+    float hy_prev = ay[1] + (an_y - ay[1]) * 0.28f;
+    float ix_prev = ax[1] + (an_x - ax[1]) * 0.50f;
+    float iy_prev = ay[1] + (an_y - ay[1]) * 0.50f;
+    for (int i = 2; i <= 5; ++i) {
+        float w_out = (i == 3 || i == 4) ? 0.16f : 0.26f;
+        float w_in = (i == 3 || i == 4) ? 0.46f : 0.50f;
+        float hx = ax[i] + (an_x - ax[i]) * w_out;
+        float hy = ay[i] + (an_y - ay[i]) * w_out;
+        float ix = ax[i] + (an_x - ax[i]) * w_in;
+        float iy = ay[i] + (an_y - ay[i]) * w_in;
+        mp_gfx_fill_tri(c, hx_prev, hy_prev, hx, hy, ix, iy, red_hi, 150u);
+        mp_gfx_fill_tri(c, hx_prev, hy_prev, ix, iy, ix_prev, iy_prev, red_hi, 150u);
+        hx_prev = hx; hy_prev = hy;
+        ix_prev = ix; iy_prev = iy;
+    }
+
+    /* Smooth folded drooping tail in deeper crimson. */
+    float qx[6], qy[6];
+    const float q0x = fx + 0.61f * r, q0y = fy - 0.84f * r;
+    const float q1x = fx + 0.77f * r, q1y = fy - 0.93f * r;
+    const float q2x = fx + 0.86f * r, q2y = fy - 0.74f * r;
+    for (int i = 0; i <= 5; ++i) {
+        float t = (float)i * 0.2f;
+        float u = 1.0f - t;
+        qx[i] = u * u * q0x + 2.0f * u * t * q1x + t * t * q2x;
+        qy[i] = u * u * q0y + 2.0f * u * t * q1y + t * t * q2y;
+    }
+    for (int i = 0; i < 5; ++i) {
+        mp_gfx_fill_tri(c, ax[5 + i], ay[5 + i], ax[6 + i], ay[6 + i], qx[i + 1], qy[i + 1], red_dark, 255u);
+        mp_gfx_fill_tri(c, ax[5 + i], ay[5 + i], qx[i + 1], qy[i + 1], qx[i], qy[i], red_dark, 255u);
+    }
+
+    /* Fluffy white fur brim with cool-gray contour. */
+    for (int i = 0; i < 7; ++i) {
+        mp_gfx_fill_circle(c, puff_x[i], puff_y[i], puff_r[i] + rim_pad, fur_rim, 255u);
+    }
+    for (int i = 0; i < 7; ++i) {
+        mp_gfx_fill_circle(c, puff_x[i], puff_y[i], puff_r[i], fur_fill, 255u);
+    }
+
+    /* Drooping white pom-pom. */
+    mp_gfx_fill_circle(c, pom_x + 0.01f * r, pom_y + 0.015f * r, pom_r + rim_pad, fur_rim, 255u);
+    mp_gfx_fill_circle(c, pom_x, pom_y, pom_r, fur_fill, 255u);
+}
+
+void mp_icon_draw_santa_hat(mp_canvas_t *c, int cx, int cy, int diameter)
+{
+    draw_santa_hat(c, cx, cy, diameter, false);
+}
+
+static void draw_medallion_base(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int diameter, bool pressed)
 {
     if (!c || !c->pixels || diameter <= 0) return;
     int idx = ((int)id >= 0 && (int)id < MP_ICO_COUNT) ? (int)id : (int)MP_ICO_SETTINGS;
@@ -257,6 +390,16 @@ void mp_icon_draw_medallion(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int
     }
 }
 
+void mp_icon_draw_medallion(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int diameter, bool pressed)
+{
+    if (!c || !c->pixels || diameter <= 0) return;
+    draw_medallion_base(c, id, cx, cy, diameter, pressed);
+    if (s_icons_christmas) {
+        int d = pressed ? (diameter * 93) / 100 : diameter;
+        draw_santa_hat(c, cx, cy, d, pressed);
+    }
+}
+
 /* Monochrome/duotone inline glyphs used inside Settings rows & Control Center circles. */
 void mp_icon_draw_glyph(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int size,
                         uint16_t ink, uint16_t accent)
@@ -290,7 +433,7 @@ void mp_icon_draw_glyph(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int siz
         break;
 
     default:
-        mp_icon_draw_medallion(c, id, cx, cy, size, false);
+        draw_medallion_base(c, id, cx, cy, size, false);
         break;
     }
 }

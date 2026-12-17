@@ -160,6 +160,46 @@ int main(int argc, char **argv)
         }
         goto finish;
     }
+    if (!strcmp(mode, "xmas")) {
+        sh->sensors.year = 2026;
+        sh->sensors.month = 12;
+        sh->sensors.day = 25;
+        sh->sensors.weekday = 5;
+        st.lang_en = sh->ctx.lang_en = 0;
+        sh->home_regulator = false;
+        mp_shell_go_home(sh);
+        mp_shell_tick(sh, 1000u, 33u);
+        snap(sh, &fb, out_dir, "xmas_home_t0");
+        /* Simulate a snow-globe shake burst */
+        sh->sensors.imu_valid = true;
+        sh->sensors.raw_ax_g = 2.6f;
+        sh->sensors.raw_ay_g = 0.0f;
+        sh->sensors.raw_az_g = 0.0f;
+        mp_shell_tick(sh, 1033u, 33u);
+        sh->sensors.raw_ax_g = 0.2f;
+        sh->sensors.raw_az_g = 1.0f;
+        mp_shell_tick(sh, 1280u, 80u);
+        snap(sh, &fb, out_dir, "xmas_home_burst");
+        st.lang_en = sh->ctx.lang_en = 1;
+        sh->home_snow_burst_until_ms = 0u;
+        mp_shell_tick(sh, 1320u, 40u);
+        snap(sh, &fb, out_dir, "xmas_home_en");
+        st.lang_en = sh->ctx.lang_en = 0;
+        mp_shell_open_desktop(sh, 0);
+        mp_shell_tick(sh, 2700u, 33u);
+        snap(sh, &fb, out_dir, "xmas_desktop_p1");
+        mp_shell_open_desktop(sh, 1);
+        mp_shell_tick(sh, 2733u, 33u);
+        snap(sh, &fb, out_dir, "xmas_desktop_p2");
+        mp_shell_open_desktop(sh, 3);
+        mp_shell_tick(sh, 2766u, 33u);
+        snap(sh, &fb, out_dir, "xmas_desktop_p4");
+        st.desktop_list_mode = 1;
+        sh->last_fb_clean = false;
+        mp_shell_tick(sh, 2800u, 33u);
+        snap(sh, &fb, out_dir, "xmas_desktop_list");
+        goto finish;
+    }
     /* Exercise both live home faces without changing Clock preferences. */
     sh->home_regulator = false;
     snap(sh, &fb, out_dir, "02_home_orange");

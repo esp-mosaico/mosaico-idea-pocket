@@ -216,6 +216,11 @@ typedef struct mp_shell {
     uint8_t prev_render_hour;
     uint8_t prev_render_batt;
     bool prev_render_wifi;
+    bool prev_render_xmas;
+    float home_snow_drift;
+    uint32_t home_snow_boost_ms;
+    uint32_t home_snow_burst_until_ms;
+    int8_t home_snow_burst_dir;
     uint32_t prev_render_tz_gen;
     uint8_t prev_power_flags;
     bool usb_host_seen, usb_waiting, usb_power_only;
@@ -242,6 +247,7 @@ typedef struct mp_shell {
     bool dirty;
     uint8_t last_fb_app;  /* MP_APP_NONE identifies the desktop list. */
     bool last_fb_en;
+    bool last_fb_xmas;
 } mp_shell_t;
 
 /* Session, navigation and layout helpers */
@@ -325,6 +331,16 @@ void mp_shell_toast(mp_shell_t *sh, const char *msg);
 bool mp_shell_is_modal(const mp_shell_t *sh);
 /* True if active app wants microphone PCM tap (Tuner/Beat/Meters/Scope/Kinetic/Echo). */
 bool mp_shell_needs_mic(const mp_shell_t *sh);
+
+/* True on local Christmas Day (Dec 25) for the seasonal hat & Home snow Easter egg. */
+static inline bool mp_is_christmas(const mp_sensors_t *s)
+{
+    return s && s->month == 12u && s->day == 25u;
+}
+static inline bool mp_shell_is_christmas(const mp_shell_t *sh)
+{
+    return sh && mp_is_christmas(&sh->sensors);
+}
 
 /* Inputs */
 void mp_shell_pointer(mp_shell_t *sh, bool down, int16_t x, int16_t y, uint32_t now_ms);

@@ -63,6 +63,9 @@ typedef enum {
 
 /* Draw a full 118x118 (or scaled) mosaico-ui circular white medallion icon centered at (cx, cy). */
 void mp_icon_draw_medallion(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int diameter, bool pressed);
+/* Toggle/draw the seasonal Santa hat overlay on app medallion icons (Christmas Day). */
+void mp_icons_set_christmas(bool enabled);
+void mp_icon_draw_santa_hat(mp_canvas_t *c, int cx, int cy, int diameter);
 
 /* Draw monochrome / orange glyph only (used inside Control Center circles & tabs). */
 void mp_icon_draw_glyph(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int size,

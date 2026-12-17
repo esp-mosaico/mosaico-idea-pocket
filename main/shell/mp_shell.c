@@ -13,6 +13,7 @@
 #include "mp_camera_vision.h"
 #include "mp_font.h"
 #include "mp_hw_bridge.h"
+#include "mp_icons.h"
 #include "mp_photo_save.h"
 #include "mp_theme.h"
 #include "mp_tz.h"
@@ -1693,6 +1694,12 @@ void mp_shell_tick(mp_shell_t *sh, uint32_t now_ms, uint32_t dt_ms)
             } else if (!any_overlay && sh->view == MP_SHELL_APP && !sh->app_paused) {
                 mp_input_evt_t ev = {.type = MP_INP_IMU_SHAKE, .now_ms = now_ms};
                 dispatch_app_input(sh, &ev);
+            } else if (mp_is_christmas(&sh->sensors) && !any_overlay &&
+                       sh->view == MP_SHELL_HOME && !sh->notices.open && !sh->bg.has_active_alert) {
+                sh->home_snow_burst_until_ms = now_ms + 2200u;
+                sh->home_snow_burst_dir = (sh->sensors.roll_deg >= 0.0f) ? 1 : -1;
+                if (sh->ctx.haptic) sh->ctx.haptic(&sh->ctx, MP_HAPTIC_SOFT);
+                sh->dirty = true;
             }
         }
         bool fd = (az < -0.78f && fabsf(ax) < 0.45f && fabsf(ay) < 0.45f);
@@ -1889,6 +1896,35 @@ void mp_shell_tick(mp_shell_t *sh, uint32_t now_ms, uint32_t dt_ms)
         sh->prev_render_tz_gen = tz_gen;
         sh->dirty = true;
     }
+    bool xmas = mp_is_christmas(&sh->sensors);
+    if (xmas != sh->prev_render_xmas) {
+        sh->prev_render_xmas = xmas;
+        sh->last_fb_clean = false;
+        sh->dirty = true;
+    }
+    if (xmas && sh->view == MP_SHELL_HOME && !sh->cc_open && !sh->settings_open &&
+        !sh->switcher_open && !sh->editing && !sh->notices.open && !sh->system_covered) {
+        float burst = 0.0f;
+        int32_t rem = (int32_t)(sh->home_snow_burst_until_ms - now_ms);
+        if (sh->home_snow_burst_until_ms != 0u && rem > 0) {
+            burst = mp_clampf((float)rem * (1.0f / 2200.0f), 0.0f, 1.0f);
+            burst = burst * (2.0f - burst);
+            sh->home_snow_boost_ms += (uint32_t)((float)dt_ms * burst * 3.8f);
+        }
+        float wind_px_s = 10.0f;
+        if (sh->sensors.imu_valid) {
+            float roll = mp_clampf(sh->sensors.roll_deg, -35.0f, 35.0f);
+            wind_px_s = 10.0f + roll * 1.4f;
+        }
+        if (burst > 0.0f) {
+            float dir = (sh->home_snow_burst_dir < 0) ? -1.0f : 1.0f;
+            wind_px_s += dir * burst * 68.0f;
+        }
+        sh->home_snow_drift += wind_px_s * ((float)dt_ms * 0.001f);
+        while (sh->home_snow_drift >= 992.0f) sh->home_snow_drift -= 992.0f;
+        while (sh->home_snow_drift < 0.0f) sh->home_snow_drift += 992.0f;
+        sh->dirty = true;
+    }
     if (sh->voice_overlay_open || sh->bg.has_active_alert || fabsf(sh->page_anim_offset) > 0.1f) {
         sh->dirty = true;
     }
@@ -1923,10 +1959,13 @@ void mp_shell_render(mp_shell_t *sh, mp_canvas_t *fb)
         return;
     }
 
+    bool xmas = mp_is_christmas(&sh->sensors);
     bool clean_app_frame = false;
     bool full_size = fb->width == MP_LCD_W && fb->height == MP_LCD_H;
     bool same_buffer = full_size && sh->last_fb_clean && sh->last_fb_pixels == fb->pixels;
-    bool same_list = same_buffer && sh->last_fb_en == (sh->store->lang_en != 0);
+    bool same_list = same_buffer && sh->last_fb_en == (sh->store->lang_en != 0) &&
+                     sh->last_fb_xmas == xmas;
+    mp_icons_set_christmas(xmas);
     uint8_t frame_app = sh->active_app;
     if (sh->switcher_open || (sh->touch.down && sh->touch.hold_ready)) {
         mp_switcher_render(sh, fb);
@@ -1997,11 +2036,13 @@ void mp_shell_render(mp_shell_t *sh, mp_canvas_t *fb)
         mp_ui_toast(fb, sh->toast_msg, sh->view == MP_SHELL_APP);
         overlay_drawn = true;
     }
+    mp_icons_set_christmas(false);
     sh->last_fb_clean = full_size && clean_app_frame && !overlay_drawn;
     if (sh->last_fb_clean) {
         sh->last_fb_pixels = fb->pixels;
         sh->last_fb_app = frame_app;
         sh->last_fb_en = sh->store->lang_en != 0;
+        sh->last_fb_xmas = xmas;
     }
     sh->dirty = false;
 }
