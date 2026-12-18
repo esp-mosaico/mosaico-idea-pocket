@@ -35,11 +35,18 @@ static void r_unlock(void) { xSemaphoreGive(s_mtx); }
 static void r_sleep_ms(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 #else
 #include <pthread.h>
-#include <unistd.h>
+#include <time.h>
 static pthread_mutex_t s_mtx = PTHREAD_MUTEX_INITIALIZER;
 static void r_lock(void) { pthread_mutex_lock(&s_mtx); }
 static void r_unlock(void) { pthread_mutex_unlock(&s_mtx); }
-static void r_sleep_ms(uint32_t ms) { usleep(ms * 1000u); }
+static void r_sleep_ms(uint32_t ms)
+{
+    struct timespec ts = {
+        .tv_sec = (time_t)(ms / 1000u),
+        .tv_nsec = (long)((ms % 1000u) * 1000000u),
+    };
+    nanosleep(&ts, NULL);
+}
 #endif
 
 #define RAD_CAT_BUF_CAP    (48u * 1024u)
