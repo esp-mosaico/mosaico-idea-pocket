@@ -1,0 +1,111 @@
+name: Host Simulator & Unit Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  host-standalone:
+    name: Standalone Host (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux host dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build zlib1g-dev libfreetype-dev libopus-dev \
+            zbar-tools fonts-wqy-zenhei
+          python3 -m pip install --upgrade pillow
+
+      - name: Install macOS host dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja freetype opus
+          python3 -m pip install --upgrade pillow
+
+      - name: Configure and build standalone host simulator & tests (zero-config fallback)
+        run: |
+          CC=clang cmake -G Ninja -S tests/sim -B build_sim
+          cmake --build build_sim -j
+
+      - name: Run all ASan + UBSan CTest suites
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          ctest --test-dir build_sim -j 4 --output-on-failure --no-tests=error
+
+      - name: Run host E2E integration tests (web simulator, headless render, real QR decode)
+        run: |
+          python3 tests/sim/test_host_e2e.py --build-dir build_sim --require-qr-decode
+
+      - name: Verify tools/pocket.py standalone test & design-check workflow
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          python3 tools/pocket.py test standalone_shim
+          python3 tools/pocket.py design-check clock
+          test -s .cache/pocket/screens/clock/clock-zh.png
+          test -s .cache/pocket/screens/clock/clock-en.png
+
+  host-with-sdk:
+    name: SDK Integration (mosaico-idea-sdk v8.14.0)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Mosaico Pocket
+        uses: actions/checkout@v6
+
+      - name: Checkout Mosaico IDEA SDK v8.14.0
+        uses: actions/checkout@v6
+        with:
+          repository: esp-mosaico/mosaico-idea-sdk
+          ref: v8.14.0
+          path: third_party/mosaico-idea-sdk
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build zlib1g-dev libfreetype-dev libopus-dev zbar-tools
+          python3 -m pip install --upgrade pillow
+
+      - name: Configure and build SDK-mode host simulator & tests (20 suites incl. care_automation)
+        run: |
+          CC=clang cmake -G Ninja -S tests/sim -B build_sim \
+            -DMOSAICO_IDEA_SDK_ROOT="$PWD/third_party/mosaico-idea-sdk"
+          cmake --build build_sim -j
+
+      - name: Run all SDK-mode ASan + UBSan CTest suites
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          ctest --test-dir build_sim -j 4 --output-on-failure --no-tests=error
+
+      - name: Run host E2E integration tests against SDK build
+        run: |
+          python3 tests/sim/test_host_e2e.py --build-dir build_sim --require-qr-decode
+

@@ -134,7 +134,8 @@ void mp_shared_tick(mp_ctx_t *ctx, mp_settings_ui_t *ui)
 
 static void button(mp_canvas_t *fb, int x, int y, int w, int h, const char *label, bool on)
 {
-    mp_gfx_fill_round_rect(fb, x, y, w, h, 14, on ? MP_C_TEXT : MP_C_CC_BG);
+    mp_gfx_fill_round_rect(fb, x, y, w, h, 14, on ? MP_C_TEXT : MP_C_HERO);
+    if (!on) mp_gfx_stroke_round_rect(fb, x, y, w, h, 14, 1, MP_C_GRAY5, 95);
     mp_ui_label(fb, (mp_box_t){x, y, w, h}, MP_TYPE_CAPTION, MP_ALIGN_CENTER,
                 label, on ? MP_C_BG : MP_C_TEXT);
 }
@@ -164,6 +165,7 @@ static void draw_editor(mp_canvas_t *fb, const mp_settings_ui_t *ui, bool en)
     if (!key) mp_font_draw_aligned(fb, MP_FONT_SM, 298, 97, 158, MP_ALIGN_RIGHT,
         en ? "All IDEAs can read" : "所有 IDEA 可读", MP_C_ORANGE, 255);
     mp_gfx_fill_round_rect(fb, 22, 120, 436, 52, 14, MP_C_CARD);
+    mp_gfx_stroke_round_rect(fb, 22, 120, 436, 52, 14, 1, MP_C_GRAY5, MP_BORDER_CARD_A);
     const char *tail = ui->draft;
     if (hide) tail = *tail ? "********" : "";
     while (*tail && mp_font_measure(MP_FONT_BODY, tail) > 342) {
@@ -274,6 +276,7 @@ void mp_shared_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *fb
         }
         if (y >= TOP - ROW && y < 464) {
             mp_gfx_fill_round_rect(fb, 16, y, 448, 68, 18, MP_C_CARD);
+            mp_gfx_stroke_round_rect(fb, 16, y, 448, 68, 18, 1, MP_C_GRAY5, MP_BORDER_CARD_A);
             mp_vibe_icon(fb, sys < 0 ? MP_VI_KEY : sys == 1 ? MP_VI_HAPTIC : sys == 2 ?
                          MP_VI_LANGUAGE : sys == 3 || sys == 4 ? MP_VI_WIFI : MP_VI_DISPLAY, 52, y + 34);
             mp_font_draw_aligned(fb, MP_FONT_BODY, 92, y + 18, 310, MP_ALIGN_LEFT,

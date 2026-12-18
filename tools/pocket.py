@@ -32,6 +32,8 @@ TESTS = {
     "garden": ("garden_test", "garden_growth"),
     "shell": ("mosaico_pocket_test", "mosaico_pocket"),
     "adapter": ("product_adapter_test", "product_adapter"),
+    "shim": ("standalone_shim_test", "standalone_shim"),
+    "standalone_shim": ("standalone_shim_test", "standalone_shim"),
     "care": ("care_test", "care_automation"),
     "tz": ("tz_test", "timezone"),
     "timezone": ("tz_test", "timezone"),
@@ -74,39 +76,55 @@ def cache(directory):
     return dict(re.findall(r"^(\w+):\w+=(.*)$", path.read_text(), re.M))
 
 
-def framework():
+def framework(required=True):
+    standalone_env = os.getenv("MOSAICO_STANDALONE_SIM", "").strip().lower()
+    if not required and standalone_env in ("1", "true", "on", "yes"):
+        return None
     candidates = []
-    env_fw = os.getenv("MOSAICO_FRAMEWORK_ROOT")
-    if env_fw:
-        candidates.append(Path(env_fw))
-    cached = cache(BUILD).get("MOSAICO_FRAMEWORK_ROOT")
+    env_sdk = os.getenv("MOSAICO_IDEA_SDK_ROOT")
+    if env_sdk:
+        candidates.append(Path(env_sdk))
+    cached = cache(BUILD).get("MOSAICO_IDEA_SDK_ROOT")
     if cached:
         candidates.append(Path(cached))
-    candidates.append(ROOT / "third_party/esp-mosaico-framework")
+    candidates.append(ROOT / "third_party/mosaico-idea-sdk")
     if len(ROOT.parents) > 2:
-        candidates.append(ROOT.parents[2] / "vibe_coding/esp-mosaico-framework")
+        candidates.append(ROOT.parents[2] / "vibe_coding/mosaico-idea-sdk")
     for cand in candidates:
         fw = cand.resolve()
         if (fw / "tools/validate_product_manifest.py").is_file():
             return fw
-    raise RuntimeError("Set MOSAICO_FRAMEWORK_ROOT to the esp-mosaico-framework checkout")
+    if not required:
+        return None
+    raise RuntimeError("Set MOSAICO_IDEA_SDK_ROOT to the mosaico-idea-sdk checkout")
 
 
 def compile_host(jobs, target, suite):
     config = SIM / "CMakeCache.txt"
     source = ROOT / "tests/sim"
-    fw = framework()
+    fw = framework(required=False)
+    if fw is None and target == "care_test":
+        raise RuntimeError("care_automation test requires mosaico-idea-sdk (MOSAICO_IDEA_SDK_ROOT)")
     want_ninja = bool(shutil.which("ninja"))
-    if config.exists() and want_ninja and cache(SIM).get("CMAKE_GENERATOR") != "Ninja":
+    sim_cache = cache(SIM)
+    if config.exists() and want_ninja and sim_cache.get("CMAKE_GENERATOR") != "Ninja":
         shutil.rmtree(SIM)
+        sim_cache = {}
+    want_standalone = "ON" if fw is None else "OFF"
+    cached_standalone = sim_cache.get("MOSAICO_STANDALONE_SIM", "OFF")
+    fw_mismatch = (fw is not None and sim_cache.get("MOSAICO_IDEA_SDK_ROOT") != str(fw))
     if (not (SIM / "pocket_apps/tests.cmake").exists() or not config.exists()
             or not (SIM / "CTestTestfile.cmake").exists()
             or (source / "CMakeLists.txt").stat().st_mtime_ns > (SIM / "CTestTestfile.cmake").stat().st_mtime_ns
-            or cache(SIM).get("MOSAICO_FRAMEWORK_ROOT") != str(fw)
+            or cached_standalone != want_standalone
+            or fw_mismatch
             or (target.startswith("component_") and target not in (SIM / "pocket_apps/tests.cmake").read_text())):
         gen = ["-G", "Ninja"] if want_ninja else []
         cc = os.environ.get("CC") or ("clang" if shutil.which("clang") else "cc")
-        run("configure-tests", "cmake", *gen, "-S", source, "-B", SIM, f"-DMOSAICO_FRAMEWORK_ROOT={fw}",
+        cfg_args = [f"-DMOSAICO_STANDALONE_SIM={want_standalone}"]
+        if fw is not None:
+            cfg_args.append(f"-DMOSAICO_IDEA_SDK_ROOT={fw}")
+        run("configure-tests", "cmake", *gen, "-S", source, "-B", SIM, *cfg_args,
             env=dict(os.environ, CC=cc))
     run("compile-" + suite, "cmake", "--build", SIM, "-j", str(jobs), "--target", target)
 
@@ -133,32 +151,6 @@ def test(suite, jobs):
 
 def idf_python():
     return cache(BUILD).get("PYTHON", sys.executable)
-
-
-def check_runtime_inputs(fw):
-    """Fail on incompatible framework edits before testing or configuring IDF."""
-    from build_patches.patch_runtime_ux import PATCHERS
-    core = fw / "components/mosaico_core/src"
-    for kind, patch in PATCHERS.items():
-        if kind == "boot_prov" and (core / "mosaico_runtime_setup.c").is_file():
-            continue
-        if kind == "state_blob":
-            source = core / "mosaico_state_blob.c"
-        elif kind == "vibe":
-            source = fw / "components/mosaico_board/src/board_vibe_shared.c"
-        elif kind == "board_store":
-            source = fw / "components/mosaico_board/src/board_store.c"
-        elif kind == "camera_session":
-            source = fw / "vendor/espressif__esp_xiaozhi/src/esp_xiaozhi_chat.c"
-        elif kind == "text_prompt":
-            source = fw / "components/mosaico_voice/src/mosaico_voice_session.c"
-        else:
-            suffix = "" if kind == "runtime" else "_" + kind
-            source = core / f"mosaico_runtime{suffix}.c"
-        try:
-            patch(source.read_bytes())
-        except ValueError as exc:
-            raise RuntimeError(f"Check Pocket compatibility with {source}: {exc}") from exc
 
 
 def _idf_env_key(idf: Path, py: str) -> dict:
@@ -228,10 +220,23 @@ def _app_elf_digest() -> str:
 
 
 def _data_partition_hashes() -> dict[str, str]:
+    font_path = BUILD / "esp-idf/mosaico_core/gsp_system/mosaico_system_fonts.gspb"
+    flasher = BUILD / "flasher_args.json"
+    if flasher.is_file():
+        try:
+            ff = json.loads(flasher.read_text()).get("flash_files", {})
+            for rel in ff.values():
+                if isinstance(rel, str) and rel.endswith((".otf", ".ttf", "mosaico_system_fonts.gspb")):
+                    cand = (BUILD / rel).resolve()
+                    if cand.is_file():
+                        font_path = cand
+                        break
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     files = {
         "partition-table.bin": BUILD / "partition_table/partition-table.bin",
         "model.bin": BUILD / "srmodels/srmodels.bin",
-        "font.bin": BUILD / "esp-idf/mosaico_core/gsp_system/mosaico_system_fonts.gspb",
+        "font.bin": font_path,
         "product_assets.bin": BUILD / "mmap_build/mosaico-product-assets/product_assets/product_assets.bin",
     }
     out = {}
@@ -284,8 +289,8 @@ def build(jobs, bundle):
     saved = json.loads(desc.read_text()) if desc.exists() else {}
     if cfg and (cfg.get("IDF_TARGET") != "esp32s31" or
                 Path(cfg["CMAKE_HOME_DIRECTORY"]).resolve() != ROOT or
-                Path(cfg["MOSAICO_FRAMEWORK_ROOT"]).resolve() != fw):
-        raise RuntimeError(f"Check target, project and framework paths in {BUILD}/CMakeCache.txt")
+                Path(cfg.get("MOSAICO_IDEA_SDK_ROOT", "")).resolve() != fw):
+        raise RuntimeError(f"Check target, project and SDK paths in {BUILD}/CMakeCache.txt")
     # Prefer the IDF that created this cache over an unrelated shell default.
     idf = Path(saved.get("idf_path") or os.getenv("IDF_PATH", ""))
     if not (idf / "export.sh").is_file():
@@ -305,10 +310,10 @@ def build(jobs, bundle):
         cmd = ["cmake", "--build", BUILD, "-j", str(jobs), "--target", "all", *extra]
     else:
         cc = ["-DCCACHE_ENABLE=ON"] if use_ccache else []
-        ext = (["-DMOSAICO_DEVELOPMENT_EXTERNAL_FRAMEWORK=ON"]
-               if fw != (ROOT / "third_party/esp-mosaico-framework").resolve() else [])
+        ext = (["-DMOSAICO_DEVELOPMENT_EXTERNAL_SDK=ON"]
+               if fw != (ROOT / "third_party/mosaico-idea-sdk").resolve() else [])
         cmd = ["idf.py", "-B", BUILD, "-DIDF_TARGET=esp32s31", *cc,
-               f"-DMOSAICO_FRAMEWORK_ROOT={fw}", *ext, "build", *extra]
+               f"-DMOSAICO_IDEA_SDK_ROOT={fw}", *ext, "build", *extra]
     fw_log = run("firmware", *cmd, env=env)
     fw_text = fw_log.read_text(errors="replace")
     budget_lines = [ln for ln in fw_text.splitlines() if ln.startswith("PRODUCT BUDGET PASS:")]
@@ -476,7 +481,7 @@ def main():
             board, endpoint = resolve_board(args.device_id, args.endpoint)
             with gateway(board, endpoint) as ctl:
                 return board_status(ctl, board, endpoint)
-        check_runtime_inputs(framework())
+        framework()
         if args.action == "build":
             return build(args.jobs, False)
         if not (args.action == "flash" and args.skip_tests):

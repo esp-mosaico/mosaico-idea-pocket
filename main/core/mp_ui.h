@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-typedef struct { int16_t x, y, w, h; } mp_box_t;
+typedef mosaico_box_t mp_box_t;
 typedef enum {
     MP_ACTION_PRIMARY, MP_ACTION_SECONDARY, MP_ACTION_DANGER, MP_ACTION_DISABLED
 } mp_action_style_t;
@@ -27,25 +27,36 @@ typedef enum {
 
 static inline bool mp_box_hit(mp_box_t b, int x, int y)
 {
-    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+    return mosaico_box_hit(b, x, y);
 }
-typedef struct {
-    int16_t speed;
-    uint32_t sampled_ms;
-    int16_t fraction;
-} mp_scroll_t;
+typedef mosaico_scroll_t mp_scroll_t;
 /* Speed is in px/s. Call drag on movement and coast on release ticks. */
-void mp_ui_scroll_drag(mp_scroll_t *motion, int delta, uint32_t now);
-bool mp_ui_scroll_coast(mp_scroll_t *motion, int16_t *position, int limit, uint32_t now);
+static inline void mp_ui_scroll_drag(mp_scroll_t *motion, int delta, uint32_t now)
+{
+    mosaico_scroll_drag(motion, delta, now);
+}
+static inline bool mp_ui_scroll_coast(mp_scroll_t *motion, int16_t *position, int limit, uint32_t now)
+{
+    return mosaico_scroll_coast(motion, position, limit, now);
+}
 void mp_ui_icon_button(mp_canvas_t *c, mp_box_t b, mp_icon_id_t icon, bool active, bool pressed);
 void mp_ui_action(mp_canvas_t *c, mp_box_t b, const char *label, mp_action_style_t style, bool pressed);
 void mp_ui_row(mp_canvas_t *c, mp_box_t b, const char *label, const char *value, bool selected);
 /* Reuse a full-width row in the current viewport. Visit bottom to top for
  * positive dy and top to bottom otherwise. Exclude any faded source lines. */
-bool mp_ui_scroll_row(mp_canvas_t *c, int y, int height, int dy, int fade);
-void mp_ui_progress(mp_canvas_t *c, mp_box_t b, unsigned percent, uint16_t accent);
+static inline bool mp_ui_scroll_row(mp_canvas_t *c, int y, int height, int dy, int fade)
+{
+    return mosaico_canvas_scroll_row(c, y, height, dy, fade);
+}
+static inline void mp_ui_progress(mp_canvas_t *c, mp_box_t b, unsigned percent, uint16_t accent)
+{
+    mosaico_gfx_progress(c, b, percent, accent);
+}
 void mp_ui_state(mp_canvas_t *c, mp_box_t b, mp_ui_state_t state, bool en);
-void mp_ui_trend(mp_canvas_t *c, mp_box_t b, const int32_t *values, size_t count, uint16_t ink);
+static inline void mp_ui_trend(mp_canvas_t *c, mp_box_t b, const int32_t *values, size_t count, uint16_t ink)
+{
+    mosaico_gfx_trend(c, b, values, count, ink);
+}
 void mp_ui_badge(mp_canvas_t *c, int x, int y, unsigned count);
 void mp_ui_bell(mp_canvas_t *c, int x, int y, unsigned unread);
 /* Prefer a 24px label, falling back to an 18px caption for narrow fields. */
@@ -91,8 +102,14 @@ void mp_ui_bottom_tabs(mp_canvas_t *c, const char *const *labels, int count, int
 int mp_ui_hit_bottom_tabs(int x, int y, int count); /* -1 if outside */
 
 /* Official 110x48 pill toggle switch (#3B3C3D off / #E64501 on, 67x41 white thumb). */
-void mp_ui_toggle(mp_canvas_t *c, int x, int y, bool on);
-bool mp_ui_hit_rect(int x, int y, int rx, int ry, int rw, int rh);
+static inline void mp_ui_toggle(mp_canvas_t *c, int x, int y, bool on)
+{
+    mosaico_gfx_toggle(c, x, y, on);
+}
+static inline bool mp_ui_hit_rect(int x, int y, int rx, int ry, int rw, int rh)
+{
+    return mosaico_hit_rect(x, y, rx, ry, rw, rh);
+}
 
 /* Official 30-display 24-stripe segmented orange horizontal slider (456x62). */
 void mp_ui_slider_24(mp_canvas_t *c, int x, int y, const char *label, const char *val_str, int pct);
@@ -111,7 +128,10 @@ void mp_ui_watch_dial(mp_canvas_t *c, int x, int y, int size,
                       mp_watch_skin_t skin, uint8_t hour, uint8_t minute, uint8_t second);
 
 /* Desktop bottom page dots (active dot #FF4C01, others #3B3C3D). */
-void mp_ui_page_dots(mp_canvas_t *c, int page_idx, int page_count);
+static inline void mp_ui_page_dots(mp_canvas_t *c, int page_idx, int page_count)
+{
+    mosaico_gfx_page_dots(c, page_idx, page_count);
+}
 
 /* Non-intrusive reminder overlay ("提醒不坑局") and uniform game pause card. */
 void mp_ui_alert_banner(mp_canvas_t *c, const char *title, const char *detail, bool is_echo, bool lang_en);
@@ -119,7 +139,10 @@ void mp_ui_pause_sheet(mp_canvas_t *c, const char *title, bool lang_en);
 int mp_ui_hit_pause_sheet(int x, int y); /* 0=resume, 1=restart, 2=exit, -1=none */
 
 /* Home indicator bar (fades in when finger touches bottom 56px). */
-void mp_ui_home_indicator(mp_canvas_t *c, uint8_t alpha);
+static inline void mp_ui_home_indicator(mp_canvas_t *c, uint8_t alpha)
+{
+    mosaico_gfx_home_indicator(c, alpha);
+}
 
 /* One-line toast pill (1.7s feedback). */
 void mp_ui_toast(mp_canvas_t *c, const char *msg, bool at_top);

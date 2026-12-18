@@ -230,14 +230,14 @@ typedef struct {
 /* Forward declarations */
 struct mp_store;
 struct mp_bg;
-struct mp_dsp;
-struct mp_audio;
+struct mosaico_dsp;
+struct mosaico_audio;
 
 typedef struct mp_ctx {
     struct mp_store *store;
     struct mp_bg *bg;
-    struct mp_dsp *dsp;
-    struct mp_audio *audio;
+    struct mosaico_dsp *dsp;
+    struct mosaico_audio *audio;
     mp_sensors_t *sensors;
     uint32_t now_ms;
     uint32_t foreground_ms; /* Unclamped active time since entry, excluding paused and covered ticks. */

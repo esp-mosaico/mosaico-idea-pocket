@@ -5,13 +5,13 @@
 
 * [English Version](./README.md)
 
-> **源码发布与依赖说明**：完整的 ESP32-S31 固件与主机模拟器构建依赖 **ESP-Mosaico Framework v8.3.0**（`>=8.0.0 <9.0.0`，ABI v3），该框架仓库目前尚未在 `github.com/esp-mosaico` 公开镜像。可直接安装的预编译 `.irisfw` 固件包请前往 [Mosaico Ideas 发布页](https://mosaico.ai/zh-hans/software/ee65EH9et3mk) 获取。本仓库自有源码采用 Apache-2.0 协议，但链接后的固件产物还包含遵循 **Espressif Modified MIT / ESPRESSIF MIT**（仅限用于乐鑫产品）与 **FreeType（FTL / GPLv2）** 协议的外部组件，详见 [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) 与 [`NOTICE`](./NOTICE)。
+> **源码发布与依赖说明**：完整的 ESP32-S31 固件构建依赖 **Mosaico IDEA SDK**（`mosaico-idea-sdk`，`>=8.0.0 <9.0.0`，ABI v3）。可直接安装的预编译 `.irisfw` 固件包请前往 [Mosaico Ideas 发布页](https://mosaico.ai/zh-hans/software/ee65EH9et3mk) 获取。本仓库自有源码采用 Apache-2.0 协议，但链接后的固件产物还包含遵循 **Espressif Modified MIT / ESPRESSIF MIT**（仅限用于乐鑫产品）与 **FreeType（FTL / GPLv2）** 协议的外部组件，详见 [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) 与 [`NOTICE`](./NOTICE)。
 
 ![Mosaico Pocket 总览](./website/covers/cover-hero.png)
 
-Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLED 触摸屏）打造的一体化掌上工具箱与微应用桌面套件，基于 **ESP-Mosaico Framework v8.3.0**（`ABI v3`，脚手架第 5 版）构建。
+Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLED 触摸屏）打造的一体化掌上工具箱与微应用桌面套件，基于 **Mosaico IDEA SDK**（`ABI v3`，脚手架第 5 版）构建。
 
-系统内置 **38 款微应用**（**36 款内置 + 2 款自动发现组件应用**：3D 魔方与 3D 跑车/星轨），分布在 **6 个主题桌面页** 与 **3 槽位首页快捷栏**（默认放置小智、相机、系统设置），采用 64 KiB PSRAM 共享应用状态区、按实际经过时间推进的后台计时、25 Hz 麦克风音频 DSP 管线、7 个小智 MCP 入口以及中英双语界面，并提供完整的主机端 15 项 ASan+UBSan 单元测试与浏览器交互仿真器。
+系统内置 **43 款微应用**（**36 款内置 + 7 款自动发现组件应用**：3D 魔方、3D 跑车/星轨、个人工牌、城市电台、谁是卧底、网络测速与网易云音乐），分布在 **7 个主题桌面页** 与 **3 槽位首页快捷栏**（默认放置小智、相机、系统设置），采用 64 KiB PSRAM 共享应用状态区、按实际经过时间推进的后台计时与流式音频、25 Hz 麦克风音频 DSP 管线、7 个小智 MCP 入口以及中英双语界面，并提供完整的主机端 20 项 ASan+UBSan 单元测试与浏览器交互仿真器。
 
 ## 新增应用
 
@@ -23,7 +23,7 @@ Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLE
 
 ## 架构特性
 
-- **框架契约**：兼容 ESP-Mosaico Framework `>=8.0.0 <9.0.0`、ABI v3（`product_descriptor_get()`、`product_board_config_get()`）、脚手架第 5 版，集成 ESP-GSP 显示与触控管线及 NVS 持久化存储。
+- **SDK 契约**：兼容 Mosaico IDEA SDK `>=8.0.0 <9.0.0`、ABI v3（`product_descriptor_get()`、`product_board_config_get()`）、脚手架第 5 版，集成 ESP-GSP 显示与触控管线及 NVS 持久化存储。
 - **桌面外壳与系统浮层**：
   - **主屏**：顶部状态栏、交互式主卡片（点击循环切换日期、后台计时/番茄钟/秒表/白噪音、倒数日、电量与在线状态）、实时模拟时钟（每次开机随机显示 Mosaico Tapisserie 或 Orbital Regulator，长按可切换）以及底部 3 个可自定义圆形快捷应用槽。
   - **六页圆形图标桌面与列表视图**：35 款非固定应用按 6 大场景分组排布（`118x118` 抗锯齿圆形徽章图标；`魔方` 与 `跑车` 默认自动落位在第 5 页的 2 个空位），支持切换完整列表模式。
@@ -42,7 +42,7 @@ Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLE
 | --- | --- | --- | --- |
 | 1 | 小智 | `xiaozhi` | 语音助手对话界面与按需查询的应用操作 |
 | 2 | 相机 | `camera` | 实时取景预览、移动哨兵监测、取色器与 AI 识图抓拍（需连接摄像头扩展模块） |
-| 3 | 系统设置 | `settings` | 亮度、音量、触感、语言、时区（支持按 IP 自动定位与 42 个手动时区/夏令时）、表盘皮肤、Wi-Fi 状态、硬件诊断与恢复出厂设置 |
+| 3 | 系统设置 | `settings` | 亮度、音量、触感、语言、时区（支持按 IP 自动定位与 42 个手动时区/夏令时）、表盘皮肤、隐私安全（位置隐藏与 4 位 PIN 锁屏）、Wi-Fi 状态、硬件诊断与恢复出厂设置 |
 
 ### 第 1 页：核心与日常（6 款）
 
@@ -107,12 +107,17 @@ Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLE
 | 35 | 指板 | `fret` | 吉他与尤克里里和弦、音阶指板图谱 |
 | 36 | 声波 | `scope` | 实时音频示波器、FFT 频谱图与人声音域分析 |
 
-### 自动发现组件应用（2 款）
+### 自动发现组件应用（7 款）
 
 | 序号 | 应用名称 | 标识 | 归属分页 / 默认槽位 | 功能简介 |
 | --- | --- | --- | --- | --- |
 | 37 | 魔方 | `cube`（`id: 36`） | 趣味与街机（默认第 5 页第 5 槽） | 可交互 3D 三阶魔方，支持打乱、滑动拧转与视角旋转 |
 | 38 | 跑车 | `supercar`（`id: 37`） | 桌面生态（默认第 5 页第 6 槽） | 3D Aero GT 跑车展厅（三套件），可变形为「星轨」机甲，支持双语问候、语音对话与小智动作控制 |
+| 39 | 个人工牌 | `badge`（`id: 38`） | 核心与日常（自动落位） | 5 套主题与 5 种角标布局、MECARD/URL 二维码、**ESP-NOW** 附近名片直连交换与 12 张名片夹，以及手机扫码网页编辑（含头像/背景裁剪与桌面图标排序） |
+| 40 | 城市电台 | `radio`（`id: 39`） | OCTAVE 音乐（自动落位） | 接入 Radio Browser 公开 MP3 目录（8 分类 + 8 预设城市），横向刻度盘换台、收藏夹、后台播放与控制中心切歌/暂停 |
+| 41 | 谁是卧底 | `undercover`（`id: 40`） | 趣味与街机（自动落位） | 3–8 人聚会游戏（96 组双语词库、卧底与可选白板、平票加赛），支持单机传机、**ESP-NOW** 多机直连与手机扫码浏览器房 |
+| 42 | 网络测速 | `nettest`（`id: 41`） | 测量与工具（自动落位） | 3 路 HTTPS 连通性与 RTT 探测、HTTP 下载/上传吞吐实测（Cloudflare / CacheFly 预设，显式标注板端 Wi-Fi 协处理器实测） |
+| 43 | 网易云 | `netease`（`id: 42`） | OCTAVE 音乐（自动落位） | 网易云音乐 Wi-Fi 直连版（无 BT 依赖）：App 扫码登录（NVS 持久化）、我的歌单/公开榜单、私人 FM、专辑封面圆盘（tjpgd PSRAM 解码）、128k MP3 后台播控与 3 行同步 LRC 歌词（含 LRCLIB 外文回退） |
 
 ## 按键与手势交互
 
@@ -195,7 +200,7 @@ Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLE
 
 ### 主板已验证板载硬件（ESP32-S31 Mosaico 主板）
 
-- **显示与触控**：`480x480` AMOLED 电容触摸屏（通过 ESP-Mosaico Framework 与 ESP-GSP 驱动）。
+- **显示与触控**：`480x480` AMOLED 电容触摸屏（通过 Mosaico IDEA SDK 与 ESP-GSP 驱动）。
 - **物理按键**：侧边 `BOOT` 键与 `AI` 键，支持按下边沿、单击、双击与长按识别。
 - **惯性传感器**：BMI270 六轴 IMU（`mosaico_board_motion_snapshot`），支持水平仪、重力滚珠、摇一摇贪睡与翻转静音。
 - **音频与触觉反馈**：板载扬声器、麦克风 DSP 采集与线性马达（`mosaico_rt_haptic` 及 `bsp_motor_set_strength`）。
@@ -215,19 +220,23 @@ Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLE
 
 ### 一、编译并运行主机测试套件
 
+主机端构建依赖 `zlib`、`freetype` 与 `opus` 开发库（macOS 可执行 `brew install freetype opus`，Debian/Ubuntu 可执行 `sudo apt install zlib1g-dev libfreetype-dev libopus-dev`）。
+
 ```sh
 cmake -S tests/sim -B build_sim
 cmake --build build_sim -j
 ctest --test-dir build_sim --output-on-failure --no-tests=error
 ```
 
-可通过 `-DMOSAICO_FRAMEWORK_ROOT=/path/to/esp-mosaico-framework` 参数或 `MOSAICO_FRAMEWORK_ROOT` 环境变量指定外部框架目录。
+如需额外运行 SDK 联动测试，可通过 `-DMOSAICO_IDEA_SDK_ROOT=/path/to/mosaico-idea-sdk` 或 `MOSAICO_IDEA_SDK_ROOT` 环境变量指定 SDK 目录。
 
-主要构建目标包含 15 项 `ASan + UBSan` CTest 测试套件（均通过 `MP_NET_OFFLINE_TEST=1` 严格离线执行）：
-- `product_adapter` 与 `mosaico_pocket`：ABI v3 清单契约、外壳、MCP 工具目录、DSP、存储与 38 款应用单元测试。
+主要构建目标包含 20 项 `ASan + UBSan` CTest 测试套件（均通过 `MP_NET_OFFLINE_TEST=1` 严格离线执行）：
+- `product_adapter` 与 `mosaico_pocket`：ABI v3 清单契约、外壳、MCP 工具目录、DSP、存储与 43 款应用单元测试。
 - `component_cube` 与 `component_supercar`：3D 魔方与 Aero GT / 星轨机甲变形、语音事件与 MCP 动作测试。
+- `component_badge`、`component_radio`、`component_undercover`、`component_nettest` 与 `component_netease`：个人工牌/桌面排序/ESP-NOW 交换与 NAND 清理、城市电台目录解析/SSRF 过滤/流式音频与后台播控、谁是卧底规则与 ESP-NOW 回环联机、网络测速换算与 4 位 PIN 锁屏、网易云 WEAPI/EAPI 加解密/扫码解析/LRC 歌词与后台播控测试。
 - `vibe_settings`、`timezone`、`live_feeds`、`notifications`、`media_transfer`、`camera_vision` 与 `photo_lfs`：Vibe 设置与重置保护、时区表/POSIX/JSON/世界时钟、IP 定位/Open-Meteo/FR24/`adsb.fi` 解析与离线应用冒烟、通知中心、扫码/蓝牙互传、相机识图与移动检测、NAND LittleFS 相册持久化测试。
-- `aquarium_motion`、`garden_growth`、`bilibili_accounts` 与 `care_automation`：鱼群运动与成长、花种收藏与迁移、粉丝牌多账户与断网缓存、框架联动测试。
+- `aquarium_motion`、`garden_growth`、`bilibili_accounts`、`standalone_shim` 与 `care_automation`：鱼群运动与成长、花种收藏与迁移、粉丝牌多账户与断网缓存、ABI v3 契约与 ISO/IEC 18004 QR 编码器测试，以及框架联动测试。
+- `tests/sim/test_host_e2e.py`：主机端到端集成测试（清单/目录生成、无头 PPM 渲染、`sim/web_server.py` HTTP 交互与安全防线、QR 真扫码还原以及构建补丁幂等校验）。
 - `mp_sim_headless`：无头 `480x480` 视觉验证渲染器。
 - `libmp_pocket_sim.{dylib,so}`：供浏览器交互仿真器调用的共享库。
 
@@ -235,7 +244,7 @@ ctest --test-dir build_sim --output-on-failure --no-tests=error
 
 完成 `build_sim` 编译后，运行以下命令（需安装 Python 3 与 Pillow）：
 
-模拟器会从 `build_esp32s31` 加载系统字库以显示中文账号名。也可以用 `MOSAICO_SYSTEM_FONT` 指定已有的 .gspb 文件。
+模拟器会自动探测系统 CJK 字体显示动态中文，也可用 `MOSAICO_SYSTEM_FONT` 指定 `.otf`、`.ttf`、`.ttc` 或 `.gspb` 文件。
 
 ```sh
 python3 sim/web_server.py 8765
@@ -248,28 +257,28 @@ python3 sim/web_server.py 8765
 ### 环境要求
 
 - **ESP-IDF 6.2**（目标芯片 `esp32s31`；开发构建实测版本 `v6.1-dev-8142-g188e3e55bb2`）
-- **ESP-Mosaico Framework 8.3.0**（`>=8.0.0 <9.0.0`，ABI v3，脚手架第 5 版），并初始化其 `esp-mosaico-utils` 子模块。请先加载 ESP-IDF 环境，并通过 `MOSAICO_FRAMEWORK_ROOT` 指向本地框架目录（或放置于 `third_party/esp-mosaico-framework`）。
+- **Mosaico IDEA SDK**（`mosaico-idea-sdk`，`>=8.0.0 <9.0.0`，ABI v3，脚手架第 5 版），并初始化其 `esp-mosaico-utils` 子模块。请先加载 ESP-IDF 环境，并通过 `MOSAICO_IDEA_SDK_ROOT` 指向本地 SDK 目录（或放置于 `third_party/mosaico-idea-sdk`）。
 
-Mosaico Pocket 只在构建目录的私有副本中应用运行时、显示、相机与语音补丁，不会修改共享的 ESP-IDF 或框架源码。
+Mosaico Pocket 只在构建目录的私有副本中应用运行时、显示、相机与语音补丁，不会修改共享的 ESP-IDF 或 SDK 源码。
 
 ### 本地构建和校验
 
 ```sh
-export MOSAICO_FRAMEWORK_ROOT="/path/to/esp-mosaico-framework"
+export MOSAICO_IDEA_SDK_ROOT="/path/to/mosaico-idea-sdk"
 idf.py -B build_esp32s31 -DIDF_TARGET=esp32s31 \
-  -DMOSAICO_FRAMEWORK_ROOT="$MOSAICO_FRAMEWORK_ROOT" \
-  -DMOSAICO_DEVELOPMENT_EXTERNAL_FRAMEWORK=ON build system-update-bundle
-python3 "$MOSAICO_FRAMEWORK_ROOT/tools/verify_sdkconfig.py" \
+  -DMOSAICO_IDEA_SDK_ROOT="$MOSAICO_IDEA_SDK_ROOT" \
+  -DMOSAICO_DEVELOPMENT_EXTERNAL_SDK=ON build system-update-bundle
+python3 "$MOSAICO_IDEA_SDK_ROOT/tools/verify_sdkconfig.py" \
   --allow-product-nimble build_esp32s31/config/sdkconfig.h
-python3 "$MOSAICO_FRAMEWORK_ROOT/tools/check_product_budget.py" \
+python3 "$MOSAICO_IDEA_SDK_ROOT/tools/check_product_budget.py" \
   --manifest product.json \
   --app-bin build_esp32s31/mosaico_mosaico_pocket.bin \
   --map build_esp32s31/mosaico_mosaico_pocket.map \
   --asset-bin build_esp32s31/mmap_build/mosaico-product-assets/product_assets/product_assets.bin
-python3 "$MOSAICO_FRAMEWORK_ROOT/tools/verify_product_version_metadata.py" .
+python3 "$MOSAICO_IDEA_SDK_ROOT/tools/verify_product_version_metadata.py" .
 ```
 
-也可直接运行一键封装命令 `python3 tools/pocket.py check`（依次执行全部 15 项主机测试、ESP32-S31 增量构建、sdkconfig 与资源预算门禁以及发布包校验，不访问 USB）。对已提交的版本可向 `verify_product_version_metadata.py` 追加 `--release-gate`。正式发布还需在固定框架基线下运行 `verify_product_baseline.py` 和 `test_product_firmware_release.sh`。
+也可直接运行一键封装命令 `python3 tools/pocket.py check`（依次执行全部 20 项主机测试、ESP32-S31 增量构建、sdkconfig 与资源预算门禁以及发布包校验，不访问 USB）。对已提交的版本可向 `verify_product_version_metadata.py` 追加 `--release-gate`。正式发布还需在固定框架基线下运行 `verify_product_baseline.py` 和 `test_product_firmware_release.sh`。
 
 ### 保留恢复系统的升级方式
 
@@ -290,10 +299,12 @@ python3 tools/pocket.py flash
 
 | 资源项 | 当前估算 | 硬性预算上限 |
 | --- | ---: | ---: |
-| 固件闪存（`ota_0`） | 7,310,000 B（6.97 MiB） | 7,340,032 B（7.00 MiB） |
-| 静态内部 RAM | 270,000 B（263.7 KiB） | 294,912 B（288.0 KiB） |
+| 固件闪存（`ota_0`） | 6,150,000 B（5.87 MiB） | 11,206,656 B（10.69 MiB） |
+| 静态内部 RAM | 272,000 B（265.6 KiB） | 294,912 B（288.0 KiB） |
 | PSRAM 运行占用 | 7,500,000 B（7.15 MiB） | 8,388,608 B（8.00 MiB） |
-| 产品资源分区 | 2,250,000 B（2.15 MiB） | 2,621,440 B（2.50 MiB） |
+| 产品资源分区 | 790,000 B（771.5 KiB） | 1,572,864 B（1.50 MiB） |
+
+`font` 分区（`0xd20000`，`1,441,792 B` / `1.375 MiB`）存放子集化的 `Noto Sans CJK SC Medium` OTF（SIL OFL 1.1，`1,277,816 B`；覆盖 6,653 码点对话字集中的 6,457 个码点，其余 194 个非 CJK 符号与 ASCII 由内嵌的极小 `GSPZ` 回退表补齐）；`product_assets` 分区（`0xe80000`，`1,572,864 B` / `1.50 MiB`）存放压缩后的 `MPFZ` 灵签包、Opus `ORV3` 语音包与 `VIC3` 图标包。
 
 ## 字体与图标生成工具
 
@@ -325,6 +336,10 @@ python3 tools/pocket.py flash
 | 股市行情 | `qt.gtimg.cn`、`web.ifzq.gtimg.cn`、`smartbox.gtimg.cn`（HTTPS） | 腾讯公开行情、分时与代码/名称搜索接口。 |
 | 相机 AI 识图 | 请求级小智 `explain_url`（HTTPS） | 仅在用户主动触发或调用工具时上传单帧 JPEG；已拦截 `localhost`、`*.local`、IPv6 字面量及私网/回环/链路本地 IPv4 字面量。 |
 | 留声相册互传 | 本地 Wi-Fi HTTP（`:8088`）、本机临时 WPA2-PSK 热点或 BLE 5.0 GATT | **仅限本地直连**（不经云端中转），必须在本机确认开启，已禁用远程 MCP 自动拉起。**当前 BLE GATT 传输未启用配对认证与加密**，详见 [`SECURITY.md`](./SECURITY.md)。 |
+| 城市电台 | `de1` / `fi1` / `at1.api.radio-browser.info`（HTTPS）及用户选定 MP3 公开流 | 仅拉取 `codec=MP3` 公开目录并过滤私网/回环/IPv6/`.local`（含重定向复检）；开启「隐私安全 → 隐藏位置」时禁用按 IP 定位城市。 |
+| 网易云音乐 | `music.163.com`、`interfacepc.music.163.com`、`*.126.net` 与可选 `lrclib.net`（HTTPS） | 仅在用户主动扫码登录或点击播放时直连网易云官方接口（纯 Wi-Fi 播放、不启用 BT，凭据存本机 NVS 且不经 MCP 暴露）；网易云缺同步歌词时回退 `lrclib.net`。 |
+| 网络测速 | `speed.cloudflare.com`、`cachefly.cachefly.net`、`connectivitycheck.platform.hicloud.com`、`api.open-meteo.com`、`de1.api.radio-browser.info` | 仅在用户点击「开始测速」时执行；Cloudflare 预设支持下载与上传（≤512 KiB），CacheFly 预设仅执行下载。 |
+| 工牌 / 谁是卧底 | **ESP-NOW**（Pocket ↔ Pocket 广播直连，6 Mbps）及复用本地 HTTP 门户（`:8088` / 临时热点） | **仅限本地直连**，无私有云端服务器。多台 Pocket 联机走 ESP-NOW（已关联 STA 时跟随当前信道，离线默认信道 6）；手机端编辑/桌面排序/浏览器进房仍走本地 HTTP + 二维码。 |
 
 - **传感器与射频边界**：**信号雷达**通过构建期私有补丁（`tools/build_patches/patch_wifi_scan_tap.py`）采集框架扫描返回的真实 Wi-Fi 记录（SSID、BSSID、RSSI、信道与加密状态），并支持按需开启真实 BLE Observer 扫描（`ble_gap_disc`，60 ms / 100 ms 受控占空比，与传输服务复用 Core 0 上的 NimBLE 协议栈，并在 GATT 文件传输连接期间自动暂停）。因单天线硬件无法测量射频到达角（AoA），目标方位角采用 BSSID/MAC 确定性哈希，距离按对数路径损耗从 RSSI 估算并显式标注 `RSSI 估算`。频谱页仅绘制 Wi-Fi 1–13 信道（BLE 广播在 37/38/39 信道跳频且不提供单包信道元数据）。**环境监测**、**声波**与**调音**仅展示真实麦克风 DSP 数据，无输入时保持空闲/归零状态。
 - **第三方免费接口条款**：上述公网 IP 定位、Open-Meteo、Flightradar24、`adsb.fi`、B 站及行情接口均由独立第三方运营，可能存在频率限制或非商业使用条款，详见 [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md)。

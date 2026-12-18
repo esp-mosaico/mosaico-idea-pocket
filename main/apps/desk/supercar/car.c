@@ -3,6 +3,7 @@
  * The two axles reuse a wheel. Body panels, aperture trim and the frame-free
  * doors are baked in the latched position and transformed only as needed. */
 #include "app_private.h"
+#include "mp_assets.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,15 +31,38 @@ typedef struct {
 typedef struct { hinge_t blade, drive, follower; } spoiler_t;
 typedef struct { uint32_t head, tail, courtesy, indicator, tail_core; } lighting_t;
 
+typedef struct {
+    vec3_t paint_normals[CAR_PAINT_NORMAL_COUNT];
+    car_vertex_t vertices[CAR_VERTEX_COUNT];
+    face_plane_t planes[CAR_PLANE_COUNT];
+    uint16_t commands[CAR_COMMAND_COUNT];
+} car_geom_t;
+
 struct car_cache {
-    mesh_point_t proj[ELEMENTS(vertices)];
-    uint16_t vgen[ELEMENTS(vertices)];
-    uint8_t nu[ELEMENTS(paint_normals)];
-    uint8_t nv[ELEMENTS(paint_normals)];
-    uint8_t nshade[ELEMENTS(paint_normals)];
-    uint16_t ngen[ELEMENTS(paint_normals)];
+    const car_geom_t *geom;
+    mesh_point_t proj[CAR_VERTEX_COUNT];
+    uint16_t vgen[CAR_VERTEX_COUNT];
+    uint8_t nu[CAR_PAINT_NORMAL_COUNT];
+    uint8_t nv[CAR_PAINT_NORMAL_COUNT];
+    uint8_t nshade[CAR_PAINT_NORMAL_COUNT];
+    uint16_t ngen[CAR_PAINT_NORMAL_COUNT];
     uint16_t gen;
 };
+
+typedef struct {
+    car_cache_t halves[2];
+    car_geom_t geom;
+} car_cache_bundle_t;
+
+static inline int16_t car_rd_i16(const uint8_t *p)
+{
+    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static inline uint16_t car_rd_u16(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
 
 enum { SHADE_FLAT = 0, SHADE_MATCAP = 1, SHADE_PAL = 2 };
 
@@ -55,7 +79,56 @@ typedef struct {
 
 car_cache_t *car_cache_create(void)
 {
-    return mesh_alloc(2 * sizeof(car_cache_t));
+    car_cache_bundle_t *b = mesh_alloc(sizeof(*b));
+    if (!b) return NULL;
+    uint8_t *soa = (uint8_t *)mp_asset_alloc_psram(CAR_GEOM_RAW_LEN);
+    if (!soa) {
+        free(b);
+        return NULL;
+    }
+    if (!mp_zlib_inflate(k_car_geom_z, sizeof(k_car_geom_z), soa, CAR_GEOM_RAW_LEN, CAR_GEOM_ADLER32)) {
+        mp_asset_free(soa);
+        free(b);
+        return NULL;
+    }
+    const uint8_t *p = soa;
+    const float inv_n = 1.0f / 32767.0f;
+    const float inv_p = 1.0f / 10000.0f;
+    for (unsigned i = 0; i < CAR_PAINT_NORMAL_COUNT; ++i, p += 6) {
+        b->geom.paint_normals[i] = (vec3_t){
+            car_rd_i16(p + 0) * inv_n,
+            car_rd_i16(p + 2) * inv_n,
+            car_rd_i16(p + 4) * inv_n,
+        };
+    }
+    for (unsigned i = 0; i < CAR_VERTEX_COUNT; ++i, p += 6) {
+        b->geom.vertices[i].point = (vec3_t){
+            car_rd_i16(p + 0) * inv_p,
+            car_rd_i16(p + 2) * inv_p,
+            car_rd_i16(p + 4) * inv_p,
+        };
+    }
+    for (unsigned i = 0; i < CAR_VERTEX_COUNT; ++i, p += 2) {
+        b->geom.vertices[i].normal = car_rd_u16(p);
+    }
+    for (unsigned i = 0; i < CAR_VERTEX_COUNT; ++i, ++p) {
+        b->geom.vertices[i].ao = *p;
+    }
+    for (unsigned i = 0; i < CAR_PLANE_COUNT; ++i, p += 6) {
+        b->geom.planes[i].nx = car_rd_i16(p + 0) * inv_n;
+        b->geom.planes[i].ny = car_rd_i16(p + 2) * inv_n;
+        b->geom.planes[i].nz = car_rd_i16(p + 4) * inv_n;
+    }
+    for (unsigned i = 0; i < CAR_PLANE_COUNT; ++i, p += 2) {
+        b->geom.planes[i].distance = car_rd_i16(p) * inv_p;
+    }
+    for (unsigned i = 0; i < CAR_COMMAND_COUNT; ++i, p += 2) {
+        b->geom.commands[i] = car_rd_u16(p);
+    }
+    mp_asset_free(soa);
+    b->halves[0].geom = &b->geom;
+    b->halves[1].geom = &b->geom;
+    return &b->halves[0];
 }
 
 static void cache_next_batch(car_cache_t *cc)
@@ -209,6 +282,11 @@ static void draw_part(mesh_t *m, car_cache_t *cc, const mesh_cam_t *cam,
     eye.x -= wheel_x;
     const uint16_t gen = cc->gen;
     const float fside = (float)side;
+    const car_geom_t *geom = cc->geom;
+    const uint16_t *commands = geom->commands;
+    const face_plane_t *planes = geom->planes;
+    const car_vertex_t *vertices = geom->vertices;
+    const vec3_t *paint_normals = geom->paint_normals;
 
     for (unsigned offset = begin; offset < end; ) {
         unsigned command = commands[offset++];
@@ -315,7 +393,7 @@ static void build_side_body(mesh_t *m, car_cache_t *cc, const car_build_ctx_t *c
     }
     mesh_pick_group(m, CAR_TRUNK);
     draw_part(m, cc, &ctx->cam, ctx->rmats, trunk ? CARGO_BEGIN : SHELF_BEGIN,
-              trunk ? ELEMENTS(commands) : CARGO_BEGIN, 0, side, eye, NULL);
+              trunk ? CAR_COMMAND_COUNT : CARGO_BEGIN, 0, side, eye, NULL);
 
     /* Closed doors occlude the cabin, except for the open Spider cockpit. */
     mesh_pick_group(m, side > 0 ? CAR_DOOR_NEAR : CAR_DOOR_FAR);

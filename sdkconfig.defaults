@@ -38,6 +38,7 @@ CONFIG_CAMERA_SC101IOT_POWER_ON_DELAY_US=12000
 # Performance: keep GSP render task (Prio 5) strictly below real-time audio/AFE
 # (Prio 6-10) so WakeNet/I2S never underrun, while fairly sharing with module_scan/Iris
 CONFIG_ESP_GSP_RENDER_TASK_PRIORITY=5
+CONFIG_ESP_GSP_RENDER_TASK_STACK_SIZE_FREETYPE=32768
 CONFIG_ESP_GSP_POINTER_POLL_MS=16
 # Keep proven default QSPI drive strength (=1) for clean CO5300 commits
 CONFIG_BSP_LCD_QSPI_DRIVE_CAP=1
@@ -136,11 +137,11 @@ CONFIG_BT_NIMBLE_HID_SERVICE=n
 CONFIG_BT_NIMBLE_BAS_SERVICE=n
 CONFIG_BT_NIMBLE_DIS_SERVICE=n
 
-# Onboard SPI NAND Flash LittleFS (matches Recovery's 2 KiB page + 255-byte
-# obj_name_len superblock; caches live in PSRAM).
-CONFIG_NAND_FLASH_ENABLE_BDL=y
+# Onboard SPI NAND Flash LittleFS via BSP mosaico_nand_storage (Vibe Mode 0.5.1+
+# shared /nand contract: QIO 80 MHz SPI2_HOST, poll_short_commands, 128 KiB PSRAM
+# logical read cache, 8 KiB lookahead, explicit post-commit reclaim).
+CONFIG_MOSAICO_NAND_STORAGE_ENABLE=y
 CONFIG_LITTLEFS_OBJ_NAME_LEN=255
 CONFIG_LITTLEFS_CACHE_SIZE=4096
-# Track up to 65536 NAND sectors in one PSRAM bitmap per mount.
 CONFIG_LITTLEFS_LOOKAHEAD_SIZE=8192
 CONFIG_LITTLEFS_MALLOC_STRATEGY_SPIRAM=y

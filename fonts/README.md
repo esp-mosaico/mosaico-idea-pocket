@@ -25,7 +25,7 @@ these commands until the product has generated and checked in that contract.
 From the product root:
 
 ```sh
-FRAMEWORK_ROOT="${MOSAICO_FRAMEWORK_ROOT:-third_party/esp-mosaico-framework}"
+FRAMEWORK_ROOT="${MOSAICO_IDEA_SDK_ROOT:-third_party/mosaico-idea-sdk}"
 python3 "$FRAMEWORK_ROOT/tools/verify_product_ui_font_coverage.py" --product-root .
 python3 "$FRAMEWORK_ROOT/tools/verify_product_font_manifest.py" --product-root .
 ```

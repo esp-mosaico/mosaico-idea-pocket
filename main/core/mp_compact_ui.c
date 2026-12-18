@@ -21,7 +21,7 @@ bool mp_compact_hit_right(int x, int y)
 int mp_compact_header_left(mp_canvas_t *fb, const char *title, int right_x, uint16_t ink)
 {
     if (!fb) return 0;
-    mp_icon_chevron_left(fb, 34, HEADER_CY, 18, ink);
+    mp_icon_chevron_left(fb, 36, HEADER_CY, 20, ink);
     int room = mp_clampi(right_x - TITLE_X - 4, 0, MP_LCD_W - TITLE_X);
     mp_font_id_t font = mp_ui_label_font(title, room);
     mp_ui_label(fb, (mp_box_t){TITLE_X, HEADER_CY - MP_COMPACT_HEADER_H / 2, room, MP_COMPACT_HEADER_H},
@@ -36,7 +36,7 @@ void mp_compact_header(mp_canvas_t *fb, const char *title,
     const int y = HEADER_CY - MP_COMPACT_HEADER_H / 2;
     const int action_w = MP_LCD_W - MP_NAV_ACTION_X - MP_NAV_RIGHT_INSET;
     const bool action = right_label && *right_label;
-    mp_icon_chevron_left(fb, 34, HEADER_CY, 18, MP_C_TEXT);
+    mp_icon_chevron_left(fb, 36, HEADER_CY, 20, MP_C_TEXT);
     mp_ui_header_title(fb, title, HEADER_CY, action);
     if (action) {
         mp_ui_label(fb, (mp_box_t){MP_NAV_ACTION_X, y, action_w, MP_COMPACT_HEADER_H},
@@ -65,7 +65,7 @@ void mp_compact_tabs_ink(mp_canvas_t *fb, const char *const *labels, int count, 
 {
     if (!fb || !labels || count < 2 || count > 5) return;
     /* The system home indicator occupies y=466..470 while touching. */
-    mp_gfx_hline(fb, TAB_INSET, MP_COMPACT_TAB_Y, TAB_WIDTH, dim, 76);
+    mp_gfx_hline(fb, TAB_INSET, MP_COMPACT_TAB_Y, TAB_WIDTH, dim, 96);
     for (int i = 0; i < count; ++i) {
         int x = boundary(i, count);
         int w = boundary(i + 1, count) - x;

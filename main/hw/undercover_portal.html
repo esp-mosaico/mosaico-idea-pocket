@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>谁是卧底 · Mosaico Pocket</title>
+<style>
+:root{--bg:#0b0b0e;--card:#18181d;--line:#2b2b34;--txt:#fcfcff;--sub:#9a9aa8;--acc:#ff4c01;--ok:#63c270}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.45 system-ui,-apple-system,sans-serif;padding:16px;max-width:460px;margin:auto}
+h1{margin:0 0 8px;font-size:22px}.sub{color:var(--sub);font-size:13px;margin-bottom:14px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px}
+input{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:#101014;color:#fff;font-size:16px;margin:8px 0 12px}
+.btn{width:100%;padding:13px;border:0;border-radius:12px;background:var(--acc);color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+.btn.sec{background:#272730;color:#fff;margin-top:8px}.btn:disabled{opacity:.45}
+.word{font-size:34px;font-weight:800;text-align:center;padding:28px 12px;border-radius:16px;background:#101016;border:1px dashed var(--acc);user-select:none;cursor:pointer}
+.list{display:grid;gap:8px;margin-top:8px}.p{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-radius:12px;background:#121217;border:1px solid var(--line)}
+.p.out{opacity:.45;text-decoration:line-through}.p.me{border-color:var(--acc)}.tag{font-size:12px;color:var(--ok)}
+.hide{display:none}.msg{color:#fda711;font-size:13px;min-height:18px;margin-top:6px}
+</style>
+</head>
+<body>
+<h1>谁是卧底</h1>
+<div class="sub" id="hdr">连接 Pocket 房间中...</div>
+<div id="vJoin" class="box">
+  <div>输入你的昵称加入房间</div>
+  <input id="nick" maxlength="14" placeholder="例如：小明">
+  <button class="btn" onclick="join()">加入房间</button>
+  <div class="msg" id="jerr"></div>
+</div>
+<div id="vGame" class="hide">
+  <div class="box" id="wBox">
+    <div style="font-size:13px;color:var(--sub);margin-bottom:6px">你的暗词（点击显示 / 隐藏）</div>
+    <div class="word" id="word" onclick="hideW=!hideW;draw()">••••</div>
+  </div>
+  <div class="box">
+    <div id="phase" style="font-weight:700;margin-bottom:6px"></div>
+    <div class="list" id="plist"></div>
+    <div class="msg" id="gerr"></div>
+  </div>
+  <button class="btn sec" onclick="leave()">切换昵称</button>
+</div>
+<script>
+const PH=['准备中','看词阶段','发言阶段','匿名投票','平票加赛','本局揭晓'];
+const RL=['平民','卧底','白板'];
+let K='',TK=localStorage.getItem('mp_uc_tk')||'',REV=0,ST=null,hideW=true;
+const $=id=>document.getElementById(id);
+async function auth(){
+  if(location.hash.length>1){K=location.hash.slice(1);return;}
+  const r=await fetch('/api/session',{method:'POST',headers:{'X-Pocket-Join':'1'}});
+  if(!r.ok)throw new Error('请重新扫码连接');K=(await r.text()).trim();
+}
+async function api(u,opt={}){
+  opt.headers=Object.assign({'X-Pocket-Key':K},opt.headers||{});
+  return fetch(u,opt);
+}
+async function join(){
+  const n=$('nick').value.trim();if(!n){$('jerr').textContent='请输入昵称';return;}
+  const r=await api('/api/uc/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nick:n})});
+  if(!r.ok){$('jerr').textContent='加入失败（可能已满或已开局）';return;}
+  const d=await r.json();TK=d.token||'';localStorage.setItem('mp_uc_tk',TK);REV=0;poll();
+}
+function leave(){localStorage.removeItem('mp_uc_tk');TK='';ST=null;REV=0;draw();}
+async function vote(idx){
+  const r=await api('/api/uc/vote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:TK,target:idx})});
+  $('gerr').textContent=r.ok?'已投票，等待其他人...':'投票无效';
+  REV=0;setTimeout(poll,200);
+}
+function draw(){
+  const inRoom=ST&&ST.me>=0;
+  $('vJoin').classList.toggle('hide',inRoom);
+  $('vGame').classList.toggle('hide',!inRoom);
+  if(!ST)return;
+  $('hdr').textContent=`房间 #${ST.room} · ${ST.players.length} 人 · 第 ${ST.round} 轮`;
+  if(!inRoom)return;
+  const me=ST.players[ST.me];
+  $('wBox').classList.toggle('hide',ST.phase===0);
+  $('word').textContent=hideW?'点击偷看暗词':(ST.word||'（白板：无词）');
+  let pt=PH[ST.phase]||'';
+  if(ST.phase===2&&ST.spk>=0&&ST.players[ST.spk])pt+=` · 当前：${ST.players[ST.spk].n}`;
+  if(ST.phase===5)pt+=` · ${ST.win===1?'平民胜':ST.win===2?'卧底胜':'白板胜'} (${ST.cw} / ${ST.uw})`;
+  $('phase').textContent=pt;
+  const canVote=(ST.phase===3||ST.phase===4)&&me.a&&!ST.voted;
+  $('plist').innerHTML=ST.players.map((p,i)=>{
+    const tieOk=ST.phase!==4||((ST.tie>>i)&1);
+    const btn=canVote&&p.a&&i!==ST.me&&tieOk?`<button class="btn sec" style="width:auto;padding:6px 12px;margin:0" onclick="vote(${i})">投TA</button>`:'';
+    const tag=ST.phase===5?`<span class="tag">${RL[p.r]||''}</span>`:(!p.a?'<span class="tag" style="color:#888">出局</span>':(p.v?'<span class="tag">已投</span>':''));
+    return `<div class="p ${p.a?'':'out'} ${i===ST.me?'me':''}"><span>${i+1}. ${p.n}${i===ST.me?' (我)':''}</span>${btn||tag}</div>`;
+  }).join('');
+}
+async function poll(){
+  try{
+    const r=await api(`/api/uc/state?v=${REV}&t=${encodeURIComponent(TK)}`);
+    if(r.status===200){ST=await r.json();REV=ST.rev||0;if(ST.me<0&&TK){TK='';localStorage.removeItem('mp_uc_tk');}draw();}
+  }catch(e){}
+}
+auth().then(()=>{poll();setInterval(poll,1100);}).catch(e=>$('hdr').textContent=e.message);
+</script>
+</body>
+</html>

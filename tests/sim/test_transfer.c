@@ -146,8 +146,7 @@ static void shortcut_imports(void)
     input[4] = input[5] = 0xff;
     assert(mp_media_import_jpeg(n, NULL, read_test, name) == MP_IMPORT_INVALID);
     assert(!name[0] && !mp_storage_photo_count());
-#ifdef __APPLE__
-    /* ImageIO provides the simulator's JPEG decoder on macOS. */
+    /* Cross-platform JPEG decoder in mosaico_jpeg works identically on macOS and Linux. */
     const int tw = MP_STORAGE_THUMB_W, th = MP_STORAGE_THUMB_H;
     uint16_t thumb[MP_STORAGE_THUMB_W * MP_STORAGE_THUMB_H];
     for (int portrait = 0; portrait <= 1; ++portrait) {
@@ -163,7 +162,6 @@ static void shortcut_imports(void)
         assert((thumb[tw * th / 4] == 0) == portrait);
         assert(mp_storage_photo_delete_by_name(name) && mp_storage_photo_count() == 0);
     }
-#endif
 }
 
 static void outgoing(mp_shell_t *sh, const char *photo)

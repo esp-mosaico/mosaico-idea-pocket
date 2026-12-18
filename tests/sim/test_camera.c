@@ -4,7 +4,6 @@
 #include "mp_photo_save.h"
 #include "mp_storage_nand.h"
 #include "mp_transfer_http.h"
-#include "mp_nand_cache.h"
 #include "mp_mcp_tools.h"
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -277,38 +276,6 @@ static void test_shutter(mp_shell_t *sh, const char *root)
     puts("[PASS] blocked disk, repeat tap, vault, home, owned pixels, failure and retry");
 }
 
-static void test_nand_record_cache(void)
-{
-    mp_nand_cache_t *cache = calloc(1, sizeof(*cache));
-    assert(cache);
-    uint8_t src[MP_NAND_RECORD_BYTES], dst[MP_NAND_RECORD_BYTES];
-    memset(src, 0x51, sizeof(src));
-    const uint32_t base = 131072u, offset = base + 32u;
-    assert(!mp_nand_cache_read(cache, offset, dst));
-    mp_nand_cache_fill(cache, offset, src);
-    mp_nand_cache_forget(cache, 0, base);
-    mp_nand_cache_forget(cache, offset + sizeof(src), 2048);
-    assert(mp_nand_cache_read(cache, offset, dst) && !memcmp(src, dst, sizeof(src)));
-    mp_nand_cache_forget(cache, offset + sizeof(src) - 1, 1);
-    assert(!mp_nand_cache_read(cache, offset, dst));
-    mp_nand_cache_fill(cache, offset, src);
-    mp_nand_cache_forget(cache, base, 2048);
-    assert(!mp_nand_cache_read(cache, offset, dst));
-
-    /* Same hash, different physical address. Neither stale bytes nor a
-     * previous mount's tags may satisfy a new lookup. */
-    uint32_t alias = offset + 1;
-    while (mp_nand_cache_slot(alias) != mp_nand_cache_slot(offset)) ++alias;
-    mp_nand_cache_fill(cache, offset, src);
-    memset(src, 0x13, sizeof(src));
-    mp_nand_cache_fill(cache, alias, src);
-    assert(!mp_nand_cache_read(cache, offset, dst));
-    assert(mp_nand_cache_read(cache, alias, dst) && !memcmp(src, dst, sizeof(src)));
-    mp_nand_cache_forget(cache, base, 131072);
-    assert(!mp_nand_cache_read(cache, alias, dst));
-    free(cache);
-}
-
 void test_camera_session(void);
 
 static uint16_t dark_cam_frame[160 * 120];
@@ -378,7 +345,6 @@ static void test_motion_no_mosaic(mp_shell_t *sh)
 
 int main(void)
 {
-    test_nand_record_cache();
     test_endpoint();
     test_camera_session();
     test_local_upload();

@@ -140,9 +140,10 @@ static void render_medallion_page(mp_shell_t *sh, mp_canvas_t *fb, int page, int
         mp_gfx_fill_round_rect(fb, sx, 60, 10, 10, 2, MP_C_ORANGE);
         mp_font_draw(fb, MP_FONT_SM, sx + 18, 56, title, MP_C_TEXT_TER, 255);
 
-        mp_gfx_fill_round_rect(fb, 392 + ox, 52, 58, 26, 13, mp_rgb565_rgb(0x1B, 0x1D, 0x20));
-        mp_font_draw_aligned(fb, MP_FONT_SM, 392 + ox, 56, 58, MP_ALIGN_CENTER,
-                             en ? "LIST" : "列表", MP_C_TEXT_SEC, 255);
+        mp_gfx_fill_round_rect(fb, 390 + ox, 50, 62, 28, 14, MP_C_CARD);
+        mp_gfx_stroke_round_rect(fb, 390 + ox, 50, 62, 28, 14, 1, MP_C_GRAY5, MP_BORDER_FLOAT_A);
+        mp_ui_label(fb, (mp_box_t){390 + ox, 50, 62, 28}, MP_FONT_SM, MP_ALIGN_CENTER,
+                    en ? "LIST" : "列表", MP_C_TEXT_TER);
     }
 
     const mp_app_desc_t *grid[MP_PAGE_CAP][MP_APPS_PER_PAGE];
@@ -193,6 +194,7 @@ static void render_list_view(mp_shell_t *sh, mp_canvas_t *fb)
         /* A full category page can place an app on a neighbouring page. */
         int cat = mp_layout_category(d->id);
         mp_gfx_fill_round_rect(fb, 12, y, 456, 86, 24, MP_C_CARD);
+        mp_gfx_stroke_round_rect(fb, 12, y, 456, 86, 24, 1, MP_C_GRAY5, MP_BORDER_CARD_A);
         mp_icon_draw_medallion(fb, d->icon, 58, y + 43, 62, false);
         mp_font_draw(fb, MP_FONT_LG, 104, y + 16, en ? d->name_en : d->name_zh, MP_C_TEXT, 255);
         const char *sub = pinned
@@ -415,13 +417,16 @@ void mp_editor_render(mp_shell_t *sh, mp_canvas_t *fb)
     bool en = sh->ctx.lang_en;
     mp_canvas_clear(fb, MP_C_BG);
     mp_gfx_fill_round_rect(fb, 28, 18, 112, 52, 26, MP_C_CARD);
-    mp_font_draw_aligned(fb, MP_FONT_BODY, 28, 31, 112, MP_ALIGN_CENTER,
-                         en ? "Remove" : "移除", MP_C_ORANGE, 255);
-    mp_font_draw_aligned(fb, MP_FONT_BODY, 340, 31, 112, MP_ALIGN_CENTER,
-                         en ? "Done" : "完成", MP_C_WHITE, 255);
+    mp_gfx_stroke_round_rect(fb, 28, 18, 112, 52, 26, 1, MP_C_GRAY5, MP_BORDER_FLOAT_A);
+    mp_ui_label(fb, (mp_box_t){28, 18, 112, 52}, MP_FONT_BODY, MP_ALIGN_CENTER,
+                en ? "Remove" : "移除", MP_C_ORANGE);
+    mp_gfx_fill_round_rect(fb, 340, 18, 112, 52, 26, MP_C_ORANGE);
+    mp_ui_label(fb, (mp_box_t){340, 18, 112, 52}, MP_FONT_BODY, MP_ALIGN_CENTER,
+                en ? "Done" : "完成", MP_C_WHITE);
     mp_font_draw_aligned(fb, MP_FONT_SM, 140, 35, 200, MP_ALIGN_CENTER,
                          en ? "Drag to move" : "拖动调整位置", MP_C_GRAY3, 255);
     mp_gfx_fill_round_rect(fb, 14, 329, 452, 114, 38, MP_C_CARD);
+    mp_gfx_stroke_round_rect(fb, 14, 329, 452, 114, 38, 1, MP_C_GRAY5, 130);
     for (int i = 0; i < 9; ++i) {
         int cx = 88 + (i % 3) * 152, cy = 126 + (i / 3) * 122;
         int pos = i < 6 ? sh->edit_page * 6 + i : MP_APP_LIMIT + i - 6;

@@ -19,7 +19,6 @@
 
 /* Read the session ticket only on the UI thread. The network worker
  * obtains the endpoint later, after checking that this ticket is current. */
-extern uint32_t mosaico_pocket_vision_session(uint32_t ticket, char *url, char *token, size_t cap);
 static void vision_worker(void *arg);
 
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
@@ -42,7 +41,7 @@ static struct {
 uint32_t mp_vision_session(void)
 {
 #ifdef ESP_PLATFORM
-    return mosaico_pocket_vision_session(0, NULL, NULL, 0);
+    return esp_xiaozhi_chat_get_vision_session(0, NULL, NULL, 0);
 #else
     return 0;
 #endif
@@ -282,7 +281,7 @@ mp_vision_state_t mp_vision_query(const esp_mcp_request_context_t *request,
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (request && !session)
         err = esp_xiaozhi_chat_get_tool_vision(request, url, sizeof url, token, sizeof token);
-    else if (!request && session && mosaico_pocket_vision_session(session, url, token, sizeof url) == session)
+    else if (!request && session && esp_xiaozhi_chat_get_vision_session(session, url, token, sizeof url) == session)
         err = ESP_OK;
     if (err == ESP_OK && !mp_vision_https(url, sizeof url)) err = ESP_ERR_NOT_SUPPORTED;
     const bool configured = err == ESP_OK;

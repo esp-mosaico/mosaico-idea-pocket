@@ -240,7 +240,7 @@ def main() -> None:
         specs = [
             ("sm",      inter_reg, cjk_path, cjk_reg_idx,  18, all_chars),
             ("body",    inter_med, cjk_path, cjk_reg_idx,  24, all_chars),
-            ("lg",      inter_med, cjk_path, cjk_bold_idx, 30, all_chars),
+            ("lg",      inter_med, cjk_path, cjk_reg_idx,  30, all_chars),
             ("disp_48", arch_bold, cjk_path, cjk_bold_idx, 48, disp_digits),
             ("disp_80", arch_bold, cjk_path, cjk_bold_idx, 80, "0123456789:.°%-+ /"),
         ]

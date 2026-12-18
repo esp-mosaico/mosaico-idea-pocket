@@ -15,22 +15,17 @@
 #include <unistd.h>
 
 #ifdef ESP_PLATFORM
-#include "bsp/esp_mosaico.h"
-#include "driver/gpio.h"
-#include "driver/spi_master.h"
-#include "esp_blockdev.h"
+#include "mosaico_nand_storage.h"
 #include "esp_heap_caps.h"
-#include "esp_littlefs.h"
-#include "mp_nand_device.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "spi_nand_flash.h"
 
 static const char *TAG = "mp_nand";
-#define NAND_MOUNT_BASE         "/nand"
-#define NAND_BLANK_CHECK_BYTES  (256u * 1024u)
+#define NAND_MOUNT_BASE        "/nand"
+#define NAND_RECLAIM_DEBOUNCE_MS 3000u
 #else
 #include <pthread.h>
 #endif
@@ -85,9 +80,6 @@ static struct {
 #ifdef ESP_PLATFORM
     StaticSemaphore_t mtx_buf;
     SemaphoreHandle_t mtx;
-    esp_blockdev_handle_t blockdev;
-    spi_device_handle_t spi;
-    bool bus_initialized;
 #else
     pthread_mutex_t mtx;
     bool mtx_inited;
@@ -98,6 +90,12 @@ static struct {
 static atomic_int s_committed_photo_count = -1;  /* -1 means unmounted */
 /* 0 = idle, 1 = mounting in progress, 2 = mounted, -1 = mount failed */
 static atomic_int s_mount_state = 0;
+
+#ifdef ESP_PLATFORM
+static atomic_bool s_reclaim_running = false;
+static atomic_bool s_reclaim_stop = false;
+static atomic_uint s_reclaim_deadline_ticks = 0u;
+#endif
 
 static void st_lock_init(void)
 {
@@ -294,17 +292,9 @@ static void scan_echo_cache_locked(void)
 static void refresh_capacity_locked(void)
 {
     if (!s_st.mounted) return;
-#ifdef ESP_PLATFORM
-    /* Use blockdev geometry directly (< 1 us) instead of esp_littlefs_blockdev_info()
-     * which walks all ~59,534 LittleFS blocks over SPI (~18 s stall on boot/save). */
-    if (s_st.blockdev && s_st.blockdev->geometry.disk_size > 0u) {
-        s_st.total_kb = (uint32_t)(s_st.blockdev->geometry.disk_size / 1024u);
-    } else if (s_st.total_kb == 0u) {
+    if (s_st.total_kb == 0u) {
         s_st.total_kb = 128u * 1024u;
     }
-#else
-    s_st.total_kb = 128u * 1024u;
-#endif
     uint32_t bytes = 0u;
     for (uint32_t i = 0u; i < s_st.index->count && i < MP_STORAGE_MAX_PHOTOS; ++i) {
         bytes += s_st.index->entries[i].jpg_bytes +
@@ -318,29 +308,75 @@ static void refresh_capacity_locked(void)
 }
 
 #ifdef ESP_PLATFORM
-/* Runtime configurations without Pocket's private LittleFS build use stdio. */
-extern esp_err_t mp_lfs_store_photo(esp_blockdev_handle_t dev, const char *path,
-                                    const void *data, size_t bytes) __attribute__((weak));
-extern esp_err_t mp_lfs_list_photos(esp_blockdev_handle_t dev, const char *path,
-                                    void (*visit)(const char *, uint32_t, void *),
-                                    void *arg) __attribute__((weak));
-
-static void collect_photo_size(const char *name, uint32_t bytes, void *arg)
+static bool reclaim_cancel_cb(void *ctx)
 {
-    photo_disk_index_t *idx = arg;
-    for (uint32_t i = 0; i < idx->count; ++i) {
-        if (!strcmp(idx->entries[i].name, name)) idx->entries[i].jpg_bytes = bytes;
+    (void)ctx;
+    return atomic_load_explicit(&s_reclaim_stop, memory_order_acquire);
+}
+
+static void reclaim_worker_task(void *arg)
+{
+    (void)arg;
+    while (!atomic_load_explicit(&s_reclaim_stop, memory_order_acquire)) {
+        uint32_t due = atomic_load_explicit(&s_reclaim_deadline_ticks, memory_order_acquire);
+        TickType_t now = xTaskGetTickCount();
+        if ((int32_t)(now - (TickType_t)due) < 0) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
+        st_lock();
+        bool do_reclaim = s_st.mounted &&
+                          !atomic_load_explicit(&s_reclaim_stop, memory_order_acquire) &&
+                          (int32_t)(xTaskGetTickCount() -
+                                    (TickType_t)atomic_load_explicit(&s_reclaim_deadline_ticks,
+                                                                     memory_order_acquire)) >= 0;
+        if (do_reclaim) {
+            /* All mp_storage_* file/dir handles are closed before releasing st_lock(). */
+            esp_err_t rerr = mosaico_nand_storage_reclaim();
+            if (rerr != ESP_OK && rerr != ESP_ERR_NOT_SUPPORTED) {
+                ESP_LOGW(TAG, "NAND post-commit reclaim: %s", esp_err_to_name(rerr));
+            }
+            uint64_t total_b = 0, used_b = 0;
+            if (mosaico_nand_storage_info(&total_b, &used_b, reclaim_cancel_cb, NULL) == ESP_OK &&
+                total_b > 0u) {
+                s_st.total_kb = (uint32_t)(total_b / 1024u);
+            }
+        }
+        bool another = (int32_t)(xTaskGetTickCount() -
+                                 (TickType_t)atomic_load_explicit(&s_reclaim_deadline_ticks,
+                                                                  memory_order_acquire)) < 0;
+        if (!another || atomic_load_explicit(&s_reclaim_stop, memory_order_acquire)) {
+            atomic_store_explicit(&s_reclaim_running, false, memory_order_release);
+            st_unlock();
+            break;
+        }
+        st_unlock();
+    }
+    atomic_store_explicit(&s_reclaim_running, false, memory_order_release);
+    vTaskDeleteWithCaps(NULL);
+}
+
+static void schedule_reclaim_locked(void)
+{
+    if (!s_st.mounted || atomic_load_explicit(&s_reclaim_stop, memory_order_acquire)) return;
+    uint32_t due = (uint32_t)(xTaskGetTickCount() + pdMS_TO_TICKS(NAND_RECLAIM_DEBOUNCE_MS));
+    atomic_store_explicit(&s_reclaim_deadline_ticks, due, memory_order_release);
+    bool expected = false;
+    if (atomic_compare_exchange_strong_explicit(
+            &s_reclaim_running, &expected, true, memory_order_acq_rel, memory_order_acquire)) {
+        if (xTaskCreatePinnedToCoreWithCaps(
+                reclaim_worker_task, "mp_reclaim", 8192u, NULL, 1, NULL, 0,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+            atomic_store_explicit(&s_reclaim_running, false, memory_order_release);
+        }
     }
 }
+#else
+static void schedule_reclaim_locked(void) {}
 #endif
 
 static bool write_photo_file(const char *path, const void *data, size_t size)
 {
-#ifdef ESP_PLATFORM
-    if (mp_lfs_store_photo) {
-        return mp_lfs_store_photo(s_st.blockdev, path + strlen(NAND_MOUNT_BASE), data, size) == ESP_OK;
-    }
-#endif
     FILE *f = fopen(path, "wb");
     if (!f) return false;
     size_t written = fwrite(data, 1u, size, f);
@@ -358,11 +394,6 @@ static bool save_photo_index_locked(void)
     idx->magic = PHOTO_IDX_MAGIC;
     idx->version = idx->count <= PHOTO_IDX_V1_SLOTS ? 1u : PHOTO_IDX_VERSION;
     const size_t bytes = photo_index_bytes(idx->count);
-#ifdef ESP_PLATFORM
-    /* The direct LittleFS writer commits the entire replacement on close.
-     * The stdio path needs a temp file because opening with "wb" truncates. */
-    if (mp_lfs_store_photo) return write_photo_file(dst_path, idx, bytes);
-#endif
     if (!write_photo_file(tmp_path, idx, bytes) ||
         rename(tmp_path, dst_path) != 0) {
         unlink(tmp_path);
@@ -396,28 +427,20 @@ static void load_photo_index_locked(void)
             idx->entries[i].name[sizeof(idx->entries[i].name) - 1u] = '\0';
             idx->entries[i].jpg_bytes = 0;
         }
-        bool listed = false;
-#ifdef ESP_PLATFORM
-        if (mp_lfs_list_photos && idx->count) {
-            listed = mp_lfs_list_photos(s_st.blockdev, "/pocket/photos", collect_photo_size, idx) == ESP_OK;
-        }
-#endif
         /* A partial directory scan cannot prove that a photo is missing. */
         bool repair_safe = true;
         uint32_t kept = 0;
         for (uint32_t i = 0; i < idx->count; ++i) {
             photo_disk_entry_t *entry = &idx->entries[i];
             if (!mp_storage_valid_filename(entry->name, ".jpg")) continue;
-            if (!listed) {
-                char jpath[200];
-                make_path(jpath, sizeof(jpath), "photos", entry->name);
-                struct stat st;
-                if (stat(jpath, &st) != 0) {
-                    if (errno != ENOENT) repair_safe = false;
-                    continue;
-                }
-                entry->jpg_bytes = st.st_size > 0 ? (uint32_t)st.st_size : 0;
+            char jpath[200];
+            make_path(jpath, sizeof(jpath), "photos", entry->name);
+            struct stat st;
+            if (stat(jpath, &st) != 0) {
+                if (errno != ENOENT) repair_safe = false;
+                continue;
             }
+            entry->jpg_bytes = st.st_size > 0 ? (uint32_t)st.st_size : 0;
             if (entry->jpg_bytes) idx->entries[kept++] = *entry;
         }
         if (kept != idx->count) {
@@ -456,152 +479,33 @@ static void load_photo_index_locked(void)
 }
 
 #ifdef ESP_PLATFORM
-static esp_err_t release_nand_ctrl_pin(gpio_num_t pin)
-{
-    const gpio_config_t cfg = {
-        .pin_bit_mask = BIT64(pin),
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    esp_err_t err = gpio_set_level(pin, 1);
-    if (err == ESP_OK) err = gpio_config(&cfg);
-    if (err == ESP_OK) err = gpio_set_level(pin, 1);
-    return err;
-}
-
-static void nand_cleanup_partial(void)
-{
-    if (s_st.blockdev && !s_st.mounted) {
-        (void)s_st.blockdev->ops->release(s_st.blockdev);
-        s_st.blockdev = NULL;
-    }
-    if (s_st.spi) {
-        (void)spi_bus_remove_device(s_st.spi);
-        s_st.spi = NULL;
-    }
-    if (s_st.bus_initialized) {
-        (void)spi_bus_free(BSP_NAND_SPI_HOST);
-        s_st.bus_initialized = false;
-    }
-}
-
-static bool nand_is_blank(esp_blockdev_handle_t dev)
-{
-    if (!dev || !dev->ops || !dev->ops->read) return false;
-    const size_t chunk = dev->geometry.read_size;
-    uint64_t span = dev->geometry.disk_size;
-    if (chunk == 0u || span == 0u) return false;
-    if (span > NAND_BLANK_CHECK_BYTES) span = NAND_BLANK_CHECK_BYTES;
-    if (span % chunk != 0u) return false;
-
-    uint8_t *buf = (uint8_t *)st_alloc(chunk);
-    if (!buf) return false;
-    bool blank = true;
-    for (uint64_t addr = 0u; blank && addr < span; addr += chunk) {
-        if (dev->ops->read(dev, buf, chunk, addr, chunk) != ESP_OK) {
-            blank = false;
-            break;
-        }
-        for (size_t i = 0u; i < chunk; ++i) {
-            if (buf[i] != 0xFFu) {
-                blank = false;
-                break;
-            }
-        }
-    }
-    st_free(buf);
-    return blank;
-}
-
 static bool mount_esp_nand_locked(void)
 {
     if (s_st.mounted) return true;
-    esp_err_t err = release_nand_ctrl_pin(BSP_NAND_HOLD);
+    atomic_store_explicit(&s_reclaim_stop, false, memory_order_release);
+    /* Shared Vibe Mode /nand contract: mount via BSP mosaico_nand_storage
+     * (QIO 80 MHz SPI2_HOST, 128 KiB PSRAM read cache, 8 KiB lookahead,
+     * never auto-format). Keep UI & Recovery available on mount failure. */
+    esp_err_t err = mosaico_nand_storage_mount(NULL);
     if (err != ESP_OK) {
-        snprintf(s_st.probe_note, sizeof(s_st.probe_note), "hold:%s", esp_err_to_name(err));
-        return false;
-    }
-    err = release_nand_ctrl_pin(BSP_NAND_WP);
-    if (err != ESP_OK) {
-        snprintf(s_st.probe_note, sizeof(s_st.probe_note), "wp:%s", esp_err_to_name(err));
-        return false;
-    }
-
-    const spi_bus_config_t bus_cfg = {
-        .mosi_io_num = BSP_NAND_D,
-        .miso_io_num = BSP_NAND_Q,
-        .sclk_io_num = BSP_NAND_CLK,
-        .quadhd_io_num = GPIO_NUM_NC,
-        .quadwp_io_num = GPIO_NUM_NC,
-        .max_transfer_sz = 4096,
-    };
-    err = spi_bus_initialize(BSP_NAND_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
-    if (err != ESP_OK) {
-        snprintf(s_st.probe_note, sizeof(s_st.probe_note), "spi3:%s", esp_err_to_name(err));
-        return false;
-    }
-    s_st.bus_initialized = true;
-
-    const spi_device_interface_config_t dev_cfg = {
-        .clock_speed_hz = BSP_NAND_FLASH_DEFAULT_CLOCK_HZ,
-        .mode = 0,
-        .spics_io_num = BSP_NAND_CS,
-        .queue_size = BSP_NAND_FLASH_DEFAULT_QUEUE_SIZE,
-        .flags = SPI_DEVICE_HALFDUPLEX,
-    };
-    err = spi_bus_add_device(BSP_NAND_SPI_HOST, &dev_cfg, &s_st.spi);
-    if (err != ESP_OK) {
-        snprintf(s_st.probe_note, sizeof(s_st.probe_note), "dev:%s", esp_err_to_name(err));
-        nand_cleanup_partial();
-        return false;
-    }
-
-    spi_nand_flash_config_t nand_cfg = {
-        .device_handle = s_st.spi,
-        .gc_factor = 0,
-        .io_mode = SPI_NAND_IO_MODE_SIO,
-        .flags = SPI_DEVICE_HALFDUPLEX,
-    };
-    err = mp_nand_device_init(&nand_cfg, &s_st.blockdev);
-    if (err != ESP_OK) {
-        snprintf(s_st.probe_note, sizeof(s_st.probe_note), "nand:%s", esp_err_to_name(err));
-        nand_cleanup_partial();
-        return false;
-    }
-
-    const bool is_blank = nand_is_blank(s_st.blockdev);
-    if (is_blank) {
-        ESP_LOGW(TAG, "NAND superblock blank; formatting LittleFS");
-    }
-    const esp_vfs_littlefs_conf_t mount_cfg = {
-        .base_path = NAND_MOUNT_BASE,
-        .blockdev = s_st.blockdev,
-        .format_if_mount_failed = is_blank,
-        .read_only = false,
-        .dont_mount = false,
-        .grow_on_mount = true,
-    };
-    err = esp_vfs_littlefs_register(&mount_cfg);
-    if (err != ESP_OK) {
-        snprintf(s_st.probe_note, sizeof(s_st.probe_note), "lfs:%s", esp_err_to_name(err));
-        ESP_LOGW(TAG, "SPI NAND LittleFS mount failed: %s", esp_err_to_name(err));
-        /* esp_littlefs_free() releases blockdev once attached (esp_littlefs.c:837);
-         * clear the handle so nand_cleanup_partial() does not double-release it. */
-        s_st.blockdev = NULL;
-        nand_cleanup_partial();
+        const mosaico_nand_storage_recoverability_t rec =
+            mosaico_nand_storage_recoverability();
+        const char *tag = (rec == MOSAICO_NAND_STORAGE_RECOVERABLE_FORMAT) ? "format"
+                        : (rec == MOSAICO_NAND_STORAGE_RETRYABLE_IO)       ? "io"
+                                                                           : "hw";
+        snprintf(s_st.probe_note, sizeof(s_st.probe_note), "nand:%s:%s",
+                 tag, esp_err_to_name(err));
+        ESP_LOGW(TAG, "SPI NAND LittleFS mount failed (%s, rec=%d); keeping UI/Recovery available",
+                 esp_err_to_name(err), (int)rec);
         return false;
     }
 
     snprintf(s_st.base_root, sizeof(s_st.base_root), "%s", NAND_MOUNT_BASE);
     snprintf(s_st.probe_note, sizeof(s_st.probe_note), "mounted");
     s_st.mounted = true;
-    s_st.total_kb = (s_st.blockdev && s_st.blockdev->geometry.disk_size > 0u)
-                        ? (uint32_t)(s_st.blockdev->geometry.disk_size / 1024u)
-                        : (128u * 1024u);
-    ESP_LOGW(TAG, "SPI NAND LittleFS mounted at %s (%u KiB total)",
-             NAND_MOUNT_BASE, (unsigned)s_st.total_kb);
+    s_st.total_kb = 128u * 1024u;
+    ESP_LOGW(TAG, "SPI NAND LittleFS mounted via mosaico_nand_storage at %s",
+             NAND_MOUNT_BASE);
     return true;
 }
 #endif
@@ -664,15 +568,15 @@ bool mp_storage_init(void)
     s_st.initialized = true;
     atomic_store_explicit(&s_mount_state, ok ? 2 : -1, memory_order_release);
     st_unlock();
-#ifdef ESP_PLATFORM
-    if (ok) mp_nand_prepare_space(s_st.blockdev);
-#endif
     return ok;
 }
 
 void mp_storage_deinit(void)
 {
     mp_photo_save_drain();
+#ifdef ESP_PLATFORM
+    atomic_store_explicit(&s_reclaim_stop, true, memory_order_release);
+#endif
     st_lock();
 #ifndef ESP_PLATFORM
     s_st.initialized = false;
@@ -882,6 +786,7 @@ static bool save_photo(const uint16_t *rgb565, int w, int h, bool replace_oldest
         unlink(rpath);
     }
     refresh_capacity_locked();
+    schedule_reclaim_locked();
     if (out_name && cap > 0u) snprintf(out_name, cap, "%s", name);
     st_unlock();
     return true;
@@ -968,6 +873,7 @@ static bool delete_photo_index_locked(int index)
     unlink(jpath);
     unlink(rpath);
     refresh_capacity_locked();
+    schedule_reclaim_locked();
     return true;
 }
 
@@ -1128,6 +1034,7 @@ static bool save_echo(int slot, bool replace, const int16_t *pcm, uint32_t sampl
     s_st.echo_samples[slot] = sample_count;
     recompute_echo_count_locked();
     refresh_capacity_locked();
+    schedule_reclaim_locked();
     st_unlock();
     return true;
 }
@@ -1193,6 +1100,7 @@ bool mp_storage_echo_delete(int slot)
     s_st.echo_samples[slot] = 0u;
     recompute_echo_count_locked();
     refresh_capacity_locked();
+    schedule_reclaim_locked();
     st_unlock();
     return ok;
 }
@@ -1339,9 +1247,178 @@ bool mp_storage_wipe_photos(void)
         ok = wipe_dir_files_locked("photos");
         memset(s_st.index, 0, sizeof(*s_st.index));
         refresh_capacity_locked();
+        schedule_reclaim_locked();
     }
     st_unlock();
     return ok;
+}
+
+static bool valid_app_seg(const char *s)
+{
+    if (!s || !s[0] || s[0] == '.') return false;
+    size_t n = 0u;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p, ++n) {
+        if (n >= 31u) return false;
+        unsigned char c = *p;
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+              c == '_' || c == '-' || c == '.')) {
+            return false;
+        }
+        if (c == '.' && p[1] == '.') return false;
+    }
+    return true;
+}
+
+static bool app_file_path(char *dir, size_t dir_cap, char *path, size_t path_cap,
+                          const char *slug, const char *name)
+{
+    if (!valid_app_seg(slug) || !valid_app_seg(name)) return false;
+    int dn = snprintf(dir, dir_cap, "%s/pocket/apps/%s", s_st.base_root, slug);
+    if (dn <= 0 || (size_t)dn >= dir_cap) return false;
+    if (path && path_cap) {
+        int pn = snprintf(path, path_cap, "%s/%s", dir, name);
+        if (pn <= 0 || (size_t)pn >= path_cap) return false;
+    }
+    return true;
+}
+
+bool mp_storage_app_exists(const char *slug, const char *name)
+{
+    bool ok = false;
+    st_lock();
+    if (s_st.mounted) {
+        char dir[200], path[240];
+        struct stat st;
+        if (app_file_path(dir, sizeof(dir), path, sizeof(path), slug, name) &&
+            stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+            ok = true;
+        }
+    }
+    st_unlock();
+    return ok;
+}
+
+bool mp_storage_app_read(const char *slug, const char *name,
+                         void *dst, size_t cap, size_t *out_len)
+{
+    if (out_len) *out_len = 0u;
+    if (!dst || cap == 0u) return false;
+    bool ok = false;
+    st_lock();
+    if (s_st.mounted) {
+        char dir[200], path[240];
+        if (app_file_path(dir, sizeof(dir), path, sizeof(path), slug, name)) {
+            FILE *f = fopen(path, "rb");
+            if (f) {
+                size_t got = fread(dst, 1u, cap, f);
+                bool at_eof = feof(f) != 0 || got < cap;
+                if (got == cap) {
+                    int extra = fgetc(f);
+                    at_eof = (extra == EOF);
+                }
+                int err = ferror(f);
+                fclose(f);
+                if (!err && at_eof) {
+                    if (out_len) *out_len = got;
+                    ok = true;
+                }
+            }
+        }
+    }
+    st_unlock();
+    return ok;
+}
+
+bool mp_storage_app_write(const char *slug, const char *name,
+                          const void *src, size_t len)
+{
+    if (len > 0u && !src) return false;
+    if (len > 128u * 1024u) return false;
+    bool ok = false;
+    st_lock();
+    if (s_st.mounted) {
+        char root[180], dir[200], path[240], tmp[252];
+        make_path(root, sizeof(root), "apps", NULL);
+        if (app_file_path(dir, sizeof(dir), path, sizeof(path), slug, name) &&
+            snprintf(tmp, sizeof(tmp), "%s.tmp", path) < (int)sizeof(tmp)) {
+            ensure_dir(root);
+            ensure_dir(dir);
+            FILE *f = fopen(tmp, "wb");
+            if (f) {
+                size_t wr = len ? fwrite(src, 1u, len, f) : 0u;
+                int ferr = ferror(f);
+                int cerr = fclose(f);
+                if (wr == len && !ferr && cerr == 0) {
+                    (void)unlink(path);
+                    if (rename(tmp, path) == 0) {
+                        ok = true;
+                        refresh_capacity_locked();
+                        schedule_reclaim_locked();
+                    } else {
+                        (void)unlink(tmp);
+                    }
+                } else {
+                    (void)unlink(tmp);
+                }
+            }
+        }
+    }
+    st_unlock();
+    return ok;
+}
+
+bool mp_storage_app_delete(const char *slug, const char *name)
+{
+    bool ok = false;
+    st_lock();
+    if (s_st.mounted) {
+        char dir[200], path[240];
+        if (app_file_path(dir, sizeof(dir), path, sizeof(path), slug, name)) {
+            if (unlink(path) == 0 || errno == ENOENT) {
+                ok = true;
+                refresh_capacity_locked();
+                schedule_reclaim_locked();
+            }
+        }
+    }
+    st_unlock();
+    return ok;
+}
+
+static bool wipe_apps_tree_locked(void)
+{
+    char apps_dir[200];
+    make_path(apps_dir, sizeof(apps_dir), "apps", NULL);
+    for (int pass = 0; pass < 64; ++pass) {
+        DIR *d = opendir(apps_dir);
+        if (!d) return errno == ENOENT;
+        bool saw = false, removed = false;
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+            saw = true;
+            char sub[260], child[300];
+            if (snprintf(sub, sizeof(sub), "%s/%s", apps_dir, ent->d_name) >= (int)sizeof(sub)) continue;
+            DIR *sd = opendir(sub);
+            if (sd) {
+                struct dirent *se;
+                while ((se = readdir(sd)) != NULL) {
+                    if (strcmp(se->d_name, ".") == 0 || strcmp(se->d_name, "..") == 0) continue;
+                    if (snprintf(child, sizeof(child), "%s/%s", sub, se->d_name) < (int)sizeof(child)) {
+                        if (unlink(child) == 0) removed = true;
+                    }
+                }
+                closedir(sd);
+                if (rmdir(sub) == 0) removed = true;
+            } else if (unlink(sub) == 0) {
+                removed = true;
+            }
+        }
+        closedir(d);
+        if (!saw) return true;
+        if (!removed) return false;
+    }
+    return false;
 }
 
 bool mp_storage_wipe_pocket(void)
@@ -1352,13 +1429,15 @@ bool mp_storage_wipe_pocket(void)
     if (s_st.mounted && s_st.index) {
         bool ok_p = wipe_dir_files_locked("photos");
         bool ok_e = wipe_dir_files_locked("echo");
-        ok = ok_p && ok_e;
+        bool ok_a = wipe_apps_tree_locked();
+        ok = ok_p && ok_e && ok_a;
         memset(s_st.index, 0, sizeof(*s_st.index));
         memset(s_st.echo_valid, 0, sizeof(s_st.echo_valid));
         memset(s_st.echo_bytes, 0, sizeof(s_st.echo_bytes));
         memset(s_st.echo_samples, 0, sizeof(s_st.echo_samples));
         s_st.echo_count = 0u;
         refresh_capacity_locked();
+        schedule_reclaim_locked();
     }
     st_unlock();
     return ok;

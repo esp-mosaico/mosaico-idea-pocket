@@ -244,6 +244,53 @@ void mp_store_sanitize(mp_store_t *s)
     if (s->screen_rot_lock > 3u) s->screen_rot_lock = 0u;
     s->interact_swap_lr = s->interact_swap_lr ? 1u : 0u;
     mp_tz_sanitize(s);
+    s->app_data[MP_APP_SETTINGS][6] &= (uint8_t)(MP_PRIV_FLAG_PIN_ON | MP_PRIV_FLAG_HIDE_LOC | MP_PRIV_FLAG_LOCK_ON_BOOT);
+}
+
+static uint32_t priv_hash_pin(const char pin[4], uint32_t salt)
+{
+    /* Portable 4096-round keyed ARX/FNV mix (identical on ESP32-S31 and host tests). */
+    uint32_t h = 0x811C9DC5u ^ salt ^ 0x4D505049u;
+    for (int r = 0; r < 4096; ++r) {
+        h ^= (uint32_t)(uint8_t)pin[0]; h *= 0x01000193u;
+        h ^= (uint32_t)(uint8_t)pin[1]; h *= 0x01000193u;
+        h ^= (uint32_t)(uint8_t)pin[2]; h *= 0x01000193u;
+        h ^= (uint32_t)(uint8_t)pin[3]; h *= 0x01000193u;
+        h ^= (salt >> (r & 15)) ^ (uint32_t)r;
+        h = (h << 13) | (h >> 19);
+    }
+    h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
+    return h;
+}
+
+void mp_privacy_set_pin(mp_store_t *s, const char pin[4], uint32_t salt)
+{
+    if (!s || !pin) return;
+    if (salt == 0u) salt = 0xA55A1337u;
+    uint32_t h = priv_hash_pin(pin, salt);
+    uint8_t *d = s->app_data[MP_APP_SETTINGS];
+    memcpy(d + 7, &salt, 4u);
+    memcpy(d + 11, &h, 4u);
+    d[6] |= MP_PRIV_FLAG_PIN_ON;
+}
+
+void mp_privacy_clear_pin(mp_store_t *s)
+{
+    if (!s) return;
+    uint8_t *d = s->app_data[MP_APP_SETTINGS];
+    d[6] &= (uint8_t)~(MP_PRIV_FLAG_PIN_ON | MP_PRIV_FLAG_LOCK_ON_BOOT);
+    memset(d + 7, 0, 8u);
+}
+
+bool mp_privacy_verify_pin(const mp_store_t *s, const char pin[4])
+{
+    if (!mp_privacy_pin_on(s) || !pin) return false;
+    const uint8_t *d = s->app_data[MP_APP_SETTINGS];
+    uint32_t salt = 0u, want = 0u;
+    memcpy(&salt, d + 7, 4u);
+    memcpy(&want, d + 11, 4u);
+    uint32_t got = priv_hash_pin(pin, salt);
+    return (got ^ want) == 0u;
 }
 
 bool mp_store_import_v3(mp_store_t *dst, const void *data, size_t bytes)

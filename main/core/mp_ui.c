@@ -11,21 +11,6 @@
 #include "mp_review.h"
 #endif
 
-bool mp_ui_scroll_row(mp_canvas_t *c, int y, int height, int dy, int fade)
-{
-    if (!c->preserved || c->clip.x0 != 0 || c->clip.x1 != c->width) return false;
-    int top = y > c->clip.y0 ? y : c->clip.y0;
-    int end = y + height < c->clip.y1 ? y + height : c->clip.y1;
-    int src = top - dy;
-    if (end <= top || src < c->clip.y0 || end - dy > c->clip.y1 - fade) return false;
-    if (dy) {
-        memmove(c->pixels + top * c->width, c->pixels + src * c->width,
-                (size_t)(end - top) * c->width * sizeof(*c->pixels));
-        mp_canvas_mark_dirty(c, 0, top, c->width, end - top);
-    }
-    return true;
-}
-
 void mp_ui_battery(mp_canvas_t *c, int x, int y, bool valid, bool charging, unsigned pct)
 {
     mp_vibe_icon_t battery = !valid ? MP_VI_UNKNOWN :
@@ -103,7 +88,7 @@ void mp_ui_header(mp_canvas_t *c, const char *title, bool show_back, const char 
         int pw = mp_clampi(tw + 24, 64, edge - MP_NAV_ACTION_X);
         int px = edge - pw;
         mp_gfx_fill_round_rect(c, px, 14, pw, 36, 18, MP_C_CARD);
-        mp_gfx_stroke_round_rect(c, px, 14, pw, 36, 18, 1, MP_C_GRAY5, 220);
+        mp_gfx_stroke_round_rect(c, px, 14, pw, 36, 18, 1, MP_C_GRAY5, MP_BORDER_FLOAT_A);
         mp_ui_label(c, (mp_box_t){px + 6, 14, pw - 12, 36}, MP_TYPE_CAPTION,
                     MP_ALIGN_CENTER, right_pill, MP_C_TEXT);
     }
@@ -123,6 +108,8 @@ void mp_ui_bottom_tabs(mp_canvas_t *c, const char *const *labels, int count, int
 {
     if (!c || !labels || count <= 0) return;
     mp_gfx_fill_round_rect(c, MP_TAB_BAR_X, MP_TAB_BAR_Y, MP_TAB_BAR_W, MP_TAB_BAR_H, 33, MP_C_CARD);
+    mp_gfx_stroke_round_rect(c, MP_TAB_BAR_X, MP_TAB_BAR_Y, MP_TAB_BAR_W, MP_TAB_BAR_H, 33, 1,
+                             MP_C_GRAY5, 130);
     int inner_w = MP_TAB_BAR_W - 12;
     int tab_w = inner_w / count;
     for (int i = 0; i < count; ++i) {
@@ -148,19 +135,6 @@ int mp_ui_hit_bottom_tabs(int x, int y, int count)
     if (idx < 0) idx = 0;
     if (idx >= count) idx = count - 1;
     return idx;
-}
-
-void mp_ui_toggle(mp_canvas_t *c, int x, int y, bool on)
-{
-    /* Official Figma 1:1162: 110x48 capsule, 67x41 white rounded-rect thumb */
-    mp_gfx_fill_round_rect(c, x, y, 110, 48, 24, on ? MP_C_ORANGE_ACT : MP_C_GRAY5);
-    int kx = on ? (x + 39) : (x + 4);
-    mp_gfx_fill_round_rect(c, kx, y + 4, 67, 40, 20, MP_C_WHITE);
-}
-
-bool mp_ui_hit_rect(int x, int y, int rx, int ry, int rw, int rh)
-{
-    return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
 }
 
 void mp_ui_slider_24(mp_canvas_t *c, int x, int y, const char *label, const char *val_str, int pct)
@@ -192,7 +166,7 @@ void mp_ui_vbar(mp_canvas_t *c, int x, int y, int pct, bool is_volume)
     /* Sleek 102x194 vertical liquid slider (softened OLED fill + live % + bottom icon) */
     pct = mp_clampi(pct, 0, 100);
     int h = 194;
-    mp_gfx_fill_round_rect(c, x, y, 102, h, 36, mp_rgb565_rgb(0x1B, 0x1D, 0x20));
+    mp_gfx_fill_round_rect(c, x, y, 102, h, 36, MP_C_CARD);
     /* Draw each part of a glyph against the surface directly below it. */
     char ptxt[12];
     snprintf(ptxt, sizeof(ptxt), "%d%%", pct);
@@ -215,6 +189,7 @@ void mp_ui_vbar(mp_canvas_t *c, int x, int y, int pct, bool is_volume)
     uint16_t ic_col = (pct >= 20) ? MP_C_ORANGE : MP_C_WHITE;
     if (is_volume) mp_icon_volume(c, x + 51, y + h - 38, 32, ic_col);
     else mp_icon_sun(c, x + 51, y + h - 38, 32, ic_col);
+    mp_gfx_stroke_round_rect(c, x, y, 102, h, 36, 1, MP_C_GRAY5, MP_BORDER_CARD_A);
 }
 
 int mp_ui_vbar_value_at(int touch_y, int bar_y)
@@ -488,22 +463,6 @@ void mp_ui_watch_dial(mp_canvas_t *c, int x, int y, int size,
     mp_gfx_fill_circle(c, cx, cy, 1.8f * sc, MP_C_ORANGE, 255);
 }
 
-void mp_ui_page_dots(mp_canvas_t *c, int page_idx, int page_count)
-{
-    if (!c || page_count <= 1) return;
-    /* Crisp active orange capsule (18x6) + 6x6 subtle dots for instant page awareness */
-    int dot_w = 6, act_w = 18, gap = 10;
-    int total_w = (page_count - 1) * (dot_w + gap) + act_w;
-    int x = (MP_LCD_W - total_w) / 2;
-    int y = 458;
-    for (int i = 0; i < page_count; ++i) {
-        bool active = (i == page_idx);
-        int w = active ? act_w : dot_w;
-        mp_gfx_fill_round_rect(c, x, y, w, 6, 3, active ? MP_C_ORANGE : mp_rgb565_rgb(0x3A, 0x3E, 0x42));
-        x += w + gap;
-    }
-}
-
 void mp_ui_alert_banner(mp_canvas_t *c, const char *title, const char *detail, bool is_echo, bool lang_en)
 {
     int x = 16, y = 376, w = 448, h = 84;
@@ -535,7 +494,7 @@ void mp_ui_pause_sheet(mp_canvas_t *c, const char *title, bool lang_en)
     static const uint16_t fg[] = {MP_C_WHITE, MP_C_TEXT, MP_C_TEXT_SEC};
     mp_gfx_dim_rect(c, 0, 0, MP_LCD_W, MP_LCD_H, 185);
     mp_gfx_fill_round_rect(c, 52, 84, 376, 312, 32, MP_C_CARD);
-    mp_gfx_stroke_round_rect(c, 52, 84, 376, 312, 32, 1, MP_C_GRAY5, 255);
+    mp_gfx_stroke_round_rect(c, 52, 84, 376, 312, 32, 1, MP_C_GRAY5, MP_BORDER_FLOAT_A);
     mp_ui_label(c, (mp_box_t){68, 108, 344, 30}, MP_TYPE_LABEL, MP_ALIGN_CENTER,
                 title ? title : (lang_en ? "PAUSED" : "已暂停"), MP_C_TEXT);
     for (int i = 0; i < 3; ++i) {
@@ -552,12 +511,6 @@ int mp_ui_hit_pause_sheet(int x, int y)
     return -1;
 }
 
-void mp_ui_home_indicator(mp_canvas_t *c, uint8_t alpha)
-{
-    if (alpha == 0u) return;
-    mp_gfx_fill_round_rect_a(c, 170, 466, 140, 5, 3, MP_C_WHITE, alpha);
-}
-
 void mp_ui_toast(mp_canvas_t *c, const char *msg, bool at_top)
 {
     if (!c || !msg || !msg[0]) return;
@@ -566,7 +519,7 @@ void mp_ui_toast(mp_canvas_t *c, const char *msg, bool at_top)
     int px = (MP_LCD_W - pw) / 2;
     int py = at_top ? 22 : 408;
     mp_gfx_fill_round_rect_a(c, px, py, pw, 44, 22, MP_C_HERO, 235);
-    mp_gfx_stroke_round_rect(c, px, py, pw, 44, 22, 1, MP_C_GRAY5, 220);
+    mp_gfx_stroke_round_rect(c, px, py, pw, 44, 22, 1, MP_C_GRAY5, MP_BORDER_FLOAT_A);
     mp_ui_label(c, (mp_box_t){px + 16, py, pw - 32, 44}, MP_TYPE_CAPTION, MP_ALIGN_CENTER, msg, MP_C_TEXT);
 }
 
@@ -601,17 +554,12 @@ void mp_ui_action(mp_canvas_t *c, mp_box_t b, const char *label, mp_action_style
 void mp_ui_row(mp_canvas_t *c, mp_box_t b, const char *label, const char *value, bool selected)
 {
     mp_gfx_fill_round_rect(c, b.x, b.y, b.w, b.h, MP_RADIUS_CARD_S, selected ? MP_C_HERO : MP_C_CARD);
+    mp_gfx_stroke_round_rect(c, b.x, b.y, b.w, b.h, MP_RADIUS_CARD_S, 1, MP_C_GRAY5,
+                             selected ? MP_BORDER_FLOAT_A : MP_BORDER_CARD_A);
     int right = value ? mp_clampi(mp_font_measure(MP_TYPE_CAPTION, value), 0, b.w / 2) : 0;
     mp_ui_label(c, (mp_box_t){b.x+16,b.y,b.w-44-right,b.h}, MP_TYPE_LABEL, MP_ALIGN_LEFT, label, MP_C_TEXT);
     if (value) mp_ui_label(c, (mp_box_t){b.x+b.w-16-right,b.y,right,b.h}, MP_TYPE_CAPTION,
                            MP_ALIGN_RIGHT, value, selected ? MP_C_ORANGE : MP_C_TEXT_TER);
-}
-
-void mp_ui_progress(mp_canvas_t *c, mp_box_t b, unsigned percent, uint16_t accent)
-{
-    mp_gfx_fill_round_rect(c, b.x, b.y, b.w, b.h, b.h / 2, MP_C_GRAY5);
-    int w = b.w * (percent < 100 ? percent : 100) / 100;
-    if (w) mp_gfx_fill_round_rect(c, b.x, b.y, w, b.h, (w < b.h ? w : b.h) / 2, accent);
 }
 
 void mp_ui_state(mp_canvas_t *c, mp_box_t b, mp_ui_state_t state, bool en)
@@ -624,24 +572,6 @@ void mp_ui_state(mp_canvas_t *c, mp_box_t b, mp_ui_state_t state, bool en)
     if (state == MP_STATE_RETRY) mp_ui_action(c, b, labels[state][en], MP_ACTION_SECONDARY, false);
     else mp_ui_label(c, b, MP_TYPE_LABEL, MP_ALIGN_CENTER, labels[state][en],
                      state == MP_STATE_DENIED || state == MP_STATE_OFFLINE ? MP_C_WARN : MP_C_TEXT_TER);
-}
-
-void mp_ui_trend(mp_canvas_t *c, mp_box_t b, const int32_t *values, size_t n, uint16_t ink)
-{
-    if (!values || !n || b.w < 6 || b.h < 6) return;
-    int32_t lo = values[0], hi = lo;
-    for (size_t i = 1; i < n; ++i) {
-        if (values[i] < lo) lo = values[i];
-        if (values[i] > hi) hi = values[i];
-    }
-    int px = 0, py = 0;
-    for (size_t i = 0; i < n; ++i) {
-        int x = b.x + (n == 1 ? b.w / 2 : 3 + i * (b.w - 6) / (n - 1));
-        int y = b.y + (hi == lo ? b.h / 2 : 3 + ((int64_t)hi - values[i]) * (b.h - 6) / ((int64_t)hi - lo));
-        if (i) mp_gfx_line(c, px, py, x, y, 3, ink, 255);
-        if (i + 1 == n) mp_gfx_fill_circle(c, x, y, 3, ink, 255);
-        px = x; py = y;
-    }
 }
 
 void mp_ui_badge(mp_canvas_t *c, int x, int y, unsigned count)
@@ -661,32 +591,6 @@ void mp_ui_bell(mp_canvas_t *c, int x, int y, unsigned unread)
     mp_gfx_fill_round_rect(c, x - 13, y + 5, 27, 4, 2, MP_C_TEXT);
     mp_gfx_fill_circle(c, x, y + 12, 3, MP_C_TEXT, 255);
     mp_ui_badge(c, x + 13, y - 10, unread);
-}
-
-void mp_ui_scroll_drag(mp_scroll_t *motion, int delta, uint32_t now)
-{
-    uint32_t dt = now - motion->sampled_ms;
-    if (!dt) dt = 16;
-    motion->speed = dt > 160 ? 0 : mp_clampi(delta * 1000 / (int)dt, -1650, 1650);
-    motion->sampled_ms = now;
-    motion->fraction = 0;
-}
-
-bool mp_ui_scroll_coast(mp_scroll_t *motion, int16_t *position, int limit, uint32_t now)
-{
-    uint32_t dt = now - motion->sampled_ms;
-    if (!motion->speed || !dt) return false;
-    if (dt > 160 || limit <= 0) { motion->speed = 0; return false; }
-    motion->sampled_ms = now;
-    int travel = motion->fraction + motion->speed * (int)dt;
-    int next = mp_clampi(*position + travel / 1000, 0, limit);
-    motion->fraction = travel % 1000;
-    int speed = motion->speed * 115 / (115 + (int)dt);
-    if ((speed < 30 && speed > -30) || !next || next == limit) speed = 0;
-    motion->speed = speed;
-    bool changed = next != *position;
-    *position = next;
-    return changed;
 }
 
 void mp_ui_icon_button(mp_canvas_t *c, mp_box_t b, mp_icon_id_t icon, bool active, bool pressed)

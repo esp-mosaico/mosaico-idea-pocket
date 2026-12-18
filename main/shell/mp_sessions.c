@@ -246,11 +246,12 @@ void mp_switcher_render(mp_shell_t *sh, mp_canvas_t *fb)
     int count = hidden ? (int)mp_layout_count(sh->store, true) : sh->recent_count;
     mp_canvas_clear(fb, MP_C_BG);
     mp_gfx_fill_round_rect(fb, 48, 14, 384, 54, 27, MP_C_CARD);
+    mp_gfx_stroke_round_rect(fb, 48, 14, 384, 54, 27, 1, MP_C_GRAY5, 130);
     mp_gfx_fill_round_rect(fb, hidden ? 240 : 52, 18, 188, 46, 23, MP_C_GRAY5);
     mp_font_draw_aligned(fb, MP_FONT_BODY, 48, 28, 192, MP_ALIGN_CENTER,
-                         en ? "Recent" : "最近使用", hidden ? MP_C_GRAY4 : MP_C_WHITE, 255);
+                         en ? "Recent" : "最近使用", hidden ? MP_C_TEXT_TER : MP_C_ORANGE, 255);
     mp_font_draw_aligned(fb, MP_FONT_BODY, 240, 28, 192, MP_ALIGN_CENTER,
-                         en ? "Removed" : "已移除", hidden ? MP_C_WHITE : MP_C_GRAY4, 255);
+                         en ? "Removed" : "已移除", hidden ? MP_C_ORANGE : MP_C_TEXT_TER, 255);
     if (!count) {
         mp_font_draw_aligned(fb, MP_FONT_BODY, 0, 230, 480, MP_ALIGN_CENTER,
             hidden ? (en ? "No removed apps" : "暂无已移除应用") : (en ? "No recent apps" : "暂无最近应用"),
@@ -269,6 +270,7 @@ void mp_switcher_render(mp_shell_t *sh, mp_canvas_t *fb)
                              en ? d->name_en : d->name_zh, MP_C_WHITE, 255);
         if (hidden) {
             mp_gfx_fill_round_rect(fb, cx - 144, y, CARD_SIDE, 260, 32, MP_C_CARD);
+            mp_gfx_stroke_round_rect(fb, cx - 144, y, CARD_SIDE, 260, 32, 1, MP_C_GRAY5, MP_BORDER_CARD_A);
             mp_icon_draw_medallion(fb, d->icon, cx, y + 104, 132, false);
             mp_font_draw_aligned(fb, MP_FONT_BODY, cx - 144, y + 197, 288, MP_ALIGN_CENTER,
                                  en ? "Open once" : "打开一次", MP_C_TEXT_TER, 255);
@@ -276,6 +278,7 @@ void mp_switcher_render(mp_shell_t *sh, mp_canvas_t *fb)
             draw_preview(sh, fb, id, cx, y, CARD_SIDE);
             if (id != sh->active_app && !sh->sessions[id].state && !d->session_tab) {
                 mp_gfx_fill_round_rect(fb, cx - 76, y + 235, 152, 42, 21, MP_C_CARD);
+                mp_gfx_stroke_round_rect(fb, cx - 76, y + 235, 152, 42, 21, 1, MP_C_GRAY5, MP_BORDER_FLOAT_A);
                 mp_font_draw_aligned(fb, MP_FONT_SM, cx - 76, y + 247, 152, MP_ALIGN_CENTER,
                                      en ? "Reopen" : "重新打开", MP_C_GRAY2, 255);
             }

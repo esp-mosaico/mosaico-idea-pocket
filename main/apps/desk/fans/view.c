@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "fans_private.h"
+#include "mp_assets.h"
 #include "mp_theme.h"
 #include "mp_bfans_masks.h"
 
@@ -138,19 +139,46 @@ static void bf_time(char *buf, size_t cap, uint64_t ts)
 /* ============================================================================
  * Split-Flap Odometer & Pure-C Firework Band Renderer
  * ============================================================================ */
-static inline unsigned bf_mask_nibble(char ch, int sx, int sy)
+static uint8_t *s_bf_masks = NULL;
+static bool s_bf_masks_failed = false;
+
+void bf_view_acquire(void)
+{
+    if (s_bf_masks || s_bf_masks_failed) return;
+    uint8_t *buf = (uint8_t *)mp_asset_alloc_psram(B_FANS_DIGIT_MASKS_RAW_LEN);
+    if (!buf) return;
+    if (!mp_zlib_inflate(b_fans_digit_masks_z, sizeof(b_fans_digit_masks_z),
+                         buf, B_FANS_DIGIT_MASKS_RAW_LEN, B_FANS_DIGIT_MASKS_ADLER32)) {
+        mp_asset_free(buf);
+        s_bf_masks_failed = true;
+        return;
+    }
+    s_bf_masks = buf;
+}
+
+void bf_view_release(void)
+{
+    mp_asset_free(s_bf_masks);
+    s_bf_masks = NULL;
+    s_bf_masks_failed = false;
+}
+
+static inline unsigned bf_mask_nibble(const uint8_t *masks, char ch, int sx, int sy)
 {
     unsigned idx = (unsigned)(ch - '0') * 7200u + (unsigned)sy * 72u + (unsigned)sx;
-    unsigned byte = b_fans_digit_masks[idx >> 1];
+    unsigned byte = masks[idx >> 1];
     return (idx & 1u) ? (byte & 15u) : (byte >> 4);
 }
 
-/* Pure-integer bilinear glyph half renderer directly from b_fans_digit_masks[36000].
+/* Pure-integer bilinear glyph half renderer from PSRAM-inflated digit masks.
  * Uses strictly unsigned fixed-point math (zero negative shifts, zero double). */
 static void bf_draw_digit_half(mp_canvas_t *fb, char ch, int x, int w, int y, int h,
                                bool bottom, unsigned shade)
 {
     if (ch < '0' || ch > '9' || w <= 0 || h <= 0) return;
+    if (!s_bf_masks) bf_view_acquire();
+    const uint8_t *masks = s_bf_masks;
+    if (!masks) return;
 
     int x0 = mp_clampi(x, fb->clip.x0, fb->clip.x1);
     int y0 = mp_clampi(y, fb->clip.y0, fb->clip.y1);
@@ -181,10 +209,10 @@ static void bf_draw_digit_half(mp_canvas_t *fb, char ch, int x, int w, int y, in
             uint32_t fx = (sx_q16 >> 8) & 255u;
             uint32_t inv_fx = 256u - fx;
 
-            unsigned a00 = bf_mask_nibble(ch, (int)ix0, (int)iy0);
-            unsigned a10 = bf_mask_nibble(ch, (int)ix1, (int)iy0);
-            unsigned a01 = bf_mask_nibble(ch, (int)ix0, (int)iy1);
-            unsigned a11 = bf_mask_nibble(ch, (int)ix1, (int)iy1);
+            unsigned a00 = bf_mask_nibble(masks, ch, (int)ix0, (int)iy0);
+            unsigned a10 = bf_mask_nibble(masks, ch, (int)ix1, (int)iy0);
+            unsigned a01 = bf_mask_nibble(masks, ch, (int)ix0, (int)iy1);
+            unsigned a11 = bf_mask_nibble(masks, ch, (int)ix1, (int)iy1);
             if ((a00 | a10 | a01 | a11) != 0u) {
                 uint32_t top_a = a00 * inv_fx + a10 * fx;
                 uint32_t bot_a = a01 * inv_fx + a11 * fx;

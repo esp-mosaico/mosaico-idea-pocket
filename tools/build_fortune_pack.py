@@ -30,7 +30,7 @@ UI_ROOT = Path(os.environ.get("MOSAICO_UI_ROOT", ROOT / "../../../../design/mosa
 DATA_DIR = UI_ROOT / "apps/fortune/data"
 ASSET_DIR = UI_ROOT / "src/screens/fortune/assets"
 FRAMEWORK = Path(os.environ.get(
-    "MOSAICO_FRAMEWORK_ROOT", ROOT / "../../../vibe_coding/esp-mosaico-framework"
+    "MOSAICO_IDEA_SDK_ROOT", ROOT / "../../../vibe_coding/mosaico-idea-sdk"
 )).resolve()
 FW_FONT = FRAMEWORK / "components/mosaico_fonts/source/SourceHanSansSC-Normal.otf"
 OUT_PATH = ROOT / "assets/fortune_pack.bin"
@@ -487,8 +487,8 @@ def main() -> int:
     print(f"  24 SVG Glyphs   : {sum(len(g) for g in glyphs_raw) / 1024:.1f} KiB")
     print(f"  {len(extra_cjk)} Extra CJK A8  : {extra_cjk_bytes / 1024:.1f} KiB")
     print(f"  UTF-8 Strings   : {len(str_bytes) / 1024:.1f} KiB")
-    print(f"  Remaining in 2.94 MiB product_assets: {(3080192 - total_size) / 1024:.1f} KiB")
-    assert total_size < 2400000, f"Pack unexpectedly large: {total_size}"
+    print("  Note: Run tools/repack_fortune_pack.py to shrink MPFP v1 -> MPFZ for the 1.50 MiB product_assets partition.")
+    assert total_size < 2400000, f"Uncompressed MPFP pack unexpectedly large: {total_size}"
     return 0
 
 

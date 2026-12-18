@@ -1129,7 +1129,9 @@ static void test_post_review_regressions(void)
 
     /* 10. Zero-copy GSPB/GFB1 CJK fallback font parser + scaled A8 blitter (ASan/UBSan) */
     {
-        /* Reject malformed/truncated inputs cleanly */
+        /* Reject malformed/truncated inputs cleanly (detach any auto-loaded OTF/GFB first) */
+        assert(mp_font_attach_ttf(NULL, 0));
+        assert(mp_font_attach_gfb_bundle(NULL, 0));
         uint8_t bad[32] = {0};
         assert(!mp_font_attach_gfb_bundle(bad, sizeof(bad)));
         assert(!mp_font_attach_gfb_bundle("GSPB", 4u));
@@ -1204,6 +1206,33 @@ static void test_post_review_regressions(void)
         assert(mp_font_measure(MP_TYPE_LABEL, "张") == mp_font_measure(MP_TYPE_LABEL, "?"));
         assert(mp_font_attach_gfb_bundle(g, gfb_len));
         assert(mp_font_measure(MP_TYPE_LABEL, "张") == 24);
+        assert(mp_font_attach_gfb_bundle(NULL, 0));
+#ifdef MP_TEST_SYSTEM_FONT_OTF
+        {
+            FILE *tf = fopen(MP_TEST_SYSTEM_FONT_OTF, "rb");
+            assert(tf != NULL);
+            assert(fseek(tf, 0, SEEK_END) == 0);
+            long tsz = ftell(tf);
+            assert(tsz > 100000);
+            rewind(tf);
+            uint8_t *tb = (uint8_t *)malloc((size_t)tsz);
+            assert(tb && fread(tb, 1u, (size_t)tsz, tf) == (size_t)tsz);
+            fclose(tf);
+            assert(!mp_font_attach_ttf(bad, sizeof(bad)));
+            assert(mp_font_attach_ttf(tb, (size_t)tsz));
+            assert(mp_font_measure(MP_FONT_SM, "\xE5\xBC\xA0") > 0);
+            assert(mp_font_measure(MP_FONT_BODY, "\xE5\xBC\xA0") != mp_font_measure(MP_FONT_BODY, "?"));
+            mp_canvas_clear(&fb, 0x0000u);
+            mp_font_draw(&fb, MP_FONT_LG, 20, 20, "\xE9\xA3\x8E\xE9\x9B\xA8\xE9\x9B\xB7\xE7\x94\xB5", MP_C_WHITE, 255u);
+            int ft_lit = 0;
+            for (int y = 16; y < 56; ++y)
+                for (int x = 16; x < 160; ++x)
+                    if (fb.pixels[y * MP_LCD_W + x] != 0x0000u) ft_lit++;
+            assert(ft_lit >= 100);
+            assert(mp_font_attach_ttf(NULL, 0));
+            free(tb);
+        }
+#endif
     }
 
     mp_hw_deinit();
@@ -1273,7 +1302,7 @@ static void test_nand_persistence_and_transfer(void)
 
     /* Echo slot 1 must auto-sync on boot and reload bit-exact PCM from ECHO_02.wav */
     assert(st2.echo_slots[1].valid == 1u);
-    assert(sh->audio.echo_len[1] == 0u); /* Not yet in RAM before play */
+    assert(mp_audio_echo_samples(&sh->audio, 1) == 0u); /* Not yet in RAM before play */
     assert(mp_hw_echo_ensure_loaded(&sh->audio, 1));
     int16_t got_pcm[1600] = {0};
     assert(mp_audio_echo_copy_pcm(&sh->audio, 1, got_pcm, 1600u) == 1600u);
@@ -1555,6 +1584,8 @@ static void test_fortune_pack_and_all_5_modes(void)
 {
     mp_fortune_pack_t pk;
     assert(mp_assets_get_fortune_pack(&pk));
+    mp_assets_release_fortune_pack();
+    assert(mp_assets_get_fortune_pack(&pk));
     assert(pk.hdr != NULL && pk.hdr->magic == MPFP_MAGIC && pk.hdr->version == MPFP_VERSION);
     assert(pk.hdr->image_count == MP_FP_IMG_TOTAL);
     assert(pk.hdr->glyph_count == 24u);
@@ -1567,18 +1598,20 @@ static void test_fortune_pack_and_all_5_modes(void)
     assert(pk.hdr->astro_house_count == 12u);
     assert(pk.hdr->help_count == 5u);
 
-    /* Decode representative JPEG assets (core cylinder, 1909 RWS tarot, astro face) */
+    /* Decode representative JPEG assets (core cylinder, slimmed 1909 RWS tarot;
+     * astro faces are synthesized procedurally and omitted from JPEG payload). */
     uint16_t *dec = (uint16_t *)calloc(360u * 360u, sizeof(uint16_t));
     assert(dec != NULL);
     int w = 0, h = 0;
     assert(mp_fp_decode_image(&pk, MP_FP_IMG_CYLINDER, dec, 360u * 360u, &w, &h) && w > 100 && h > 100);
-    assert(mp_fp_decode_image(&pk, MP_FP_IMG_TAROT_BASE + 0, dec, 360u * 360u, &w, &h) && w == 176 && h == 292);
-    assert(mp_fp_decode_image(&pk, MP_FP_IMG_ASTRO_FACE_BASE + 0, dec, 360u * 360u, &w, &h) && w == 176 && h == 168);
+    assert(mp_fp_decode_image(&pk, MP_FP_IMG_TAROT_BASE + 0, dec, 360u * 360u, &w, &h) && w == 136 && h == 224);
     uint32_t nonzero = 0u;
     for (int i = 0; i < w * h; ++i) {
         if (dec[i] != 0u) nonzero++;
     }
     assert(nonzero > (uint32_t)(w * h / 4));
+    assert(!mp_fp_decode_image(&pk, MP_FP_IMG_ASTRO_FACE_BASE + 0, dec, 360u * 360u, &w, &h));
+    assert(mp_fp_image_dims(&pk, MP_FP_IMG_ASTRO_FACE_BASE + 0, &w, &h) && w == 176 && h == 168);
     free(dec);
 
     /* Verify authentic classical corpora strings & glyphs */
@@ -1662,7 +1695,7 @@ static void test_fortune_pack_and_all_5_modes(void)
     mp_assets_deinit();
     free(fb_px);
     free(sh);
-    printf("[PASS] fortune_pack_and_all_5_modes (126 JPEGs, 24 glyphs, 100 extra CJK, 5 modes, reading/help/menu, 0 leaks)\n");
+    printf("[PASS] fortune_pack_and_all_5_modes (MPFZ 81 JPEGs + 45 procedural, 24 glyphs, 100 extra CJK, 5 modes, 0 leaks)\n");
 }
 
 static unsigned stock_fetches;
@@ -2179,7 +2212,7 @@ static void test_multitasking(void)
     mp_shell_on_voice_event(sh, 7, "测试", 1134);
     assert(sh->voice_overlay_open && sh->sensors.voice_status == 4);
     mp_shell_tick(sh, 1150, 33);
-    assert(!sh->audio.noise_on && sh->bg.noise_playing);
+    assert(!mp_audio_is_noise_on(&sh->audio) && sh->bg.noise_playing);
     mp_shell_go_home(sh);
     assert(sh->voice_overlay_open);
     mp_shell_on_voice_event(sh, 8, "% self.reminder.get_due...", 1152);
@@ -2201,7 +2234,7 @@ static void test_multitasking(void)
     tap_at(sh, 402, 355, 1170);
     mp_shell_on_voice_event(sh, 8, "late", 1200);
     mp_shell_tick(sh, 1220, 33);
-    assert(!sh->voice_overlay_open && sh->audio.noise_on);
+    assert(!sh->voice_overlay_open && mp_audio_is_noise_on(&sh->audio));
     assert(sh->voice_cancelled);
     mp_shell_prompt_accepted(sh);
     mp_shell_on_voice_event(sh, 7, "查当前股价", 1230);

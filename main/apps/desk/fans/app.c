@@ -370,6 +370,14 @@ static void bf_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
         bf_sample(&st->accounts[i], false);
     }
     bf_select(st, 0);
+    bf_view_acquire();
+}
+
+static void bf_exit(mp_ctx_t *ctx, void *state)
+{
+    (void)ctx;
+    (void)state;
+    bf_view_release();
 }
 
 static bool bf_back(mp_ctx_t *ctx, void *state)
@@ -730,6 +738,7 @@ const mp_app_desc_t mp_app_morse = {
     .flags = 0,
     .state_size = sizeof(bfans_state_t),
     .on_enter = bf_enter,
+    .on_exit = bf_exit,
     .save_session = bf_save_session,
     .restore_session = bf_restore_session,
     .session_tab = bf_session_tab,

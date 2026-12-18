@@ -17,11 +17,12 @@
 #include "mp_hw_bridge.h"
 #include "mp_camera_vision.h"
 #include "mp_audio.h"
-#include "mp_rt_ext.h"
+#include "mosaico_runtime.h"
 #include "mp_storage_nand.h"
 #include "mp_theme.h"
 #include "mp_transfer_ble.h"
 #include "mp_transfer_http.h"
+#include "mp_espnow.h"
 #include "mp_transfer_media.h"
 #include "mp_tz.h"
 #include "mp_tz_net.h"
@@ -1517,8 +1518,8 @@ static void mp_hw_worker(void *arg)
 {
     esp_hw_state_t *hw = (esp_hw_state_t *)arg;
 
-    /* Mount SPI NAND on SPI3_HOST immediately (independent of shared I2C0) at
-     * low priority so it never delays the first Home frame or preempts render. */
+    /* Mount SPI NAND on BSP_NAND_SPI_HOST (native SPI2_HOST) immediately (independent
+     * of shared I2C0) at low priority so it never delays the first Home frame or preempts render. */
     if (!atomic_load_explicit(&hw->stop_req, memory_order_acquire)) {
         bool nand_ok = mp_storage_init();
         atomic_store_explicit(&hw->storage_done, nand_ok ? 1 : -1, memory_order_release);
@@ -1580,6 +1581,16 @@ static void mp_hw_worker(void *arg)
 #ifdef ESP_PLATFORM
 static StaticSemaphore_t s_wifi_rich_mtx_buf;
 static SemaphoreHandle_t s_wifi_rich_mtx;
+static void pocket_wifi_scan_begin(uint16_t count, void *ctx);
+static void pocket_wifi_scan_item(const uint8_t *ssid, size_t ssid_len,
+                                  const uint8_t bssid[6], int8_t rssi,
+                                  uint8_t channel, bool secured, void *ctx);
+static void pocket_wifi_scan_end(void *ctx);
+static const mosaico_board_wifi_scan_tap_t s_wifi_scan_tap = {
+    .on_begin = pocket_wifi_scan_begin,
+    .on_item = pocket_wifi_scan_item,
+    .on_end = pocket_wifi_scan_end,
+};
 #endif
 
 void mp_hw_init(mp_shell_t *sh)
@@ -1617,6 +1628,7 @@ void mp_hw_init(mp_shell_t *sh)
 #ifdef ESP_PLATFORM
     if (!s_photo_mtx) s_photo_mtx = xSemaphoreCreateMutexStatic(&s_photo_mtx_buf);
     if (!s_wifi_rich_mtx) s_wifi_rich_mtx = xSemaphoreCreateMutexStatic(&s_wifi_rich_mtx_buf);
+    mosaico_board_wifi_scan_tap_set(&s_wifi_scan_tap, NULL);
     atomic_store_explicit(&s_offline_epoch, init_ep, memory_order_release);
     atomic_store_explicit(&s_hw_closing, false, memory_order_release);
 #else
@@ -1684,6 +1696,7 @@ void mp_hw_deinit(void)
     mp_weather_net_stop();
     mp_radar_net_stop();
     mp_transfer_http_stop();
+    mp_espnow_stop_all();
     mp_ble_scan_stop();
     mp_transfer_ble_stop();
 #ifdef ESP_PLATFORM
@@ -1834,7 +1847,7 @@ void mp_hw_poll_sensors(mp_shell_t *sh, uint32_t now_ms)
     bool mounted = tud_mounted();
     sh->sensors.usb_suspended = mounted && tud_suspended();
     sh->sensors.usb_connected = mounted && !sh->sensors.usb_suspended;
-    sh->sensors.battery_valid = mosaico_pocket_rt_power(&sh->sensors.charging) &&
+    sh->sensors.battery_valid = mosaico_rt_external_power(&sh->sensors.charging) &&
                                 mosaico_board_get_battery_percent(&pct) && pct >= 0 && pct <= 100;
     if (sh->sensors.battery_valid) {
         int cpct = mp_clampi(pct, 0, 100);
@@ -2261,7 +2274,7 @@ bool mp_hw_echo_save(mp_audio_t *a, int slot)
     if (!a || slot < 0 || slot >= MP_ECHO_SLOTS) return false;
     if (mp_storage_is_mounting()) (void)mp_storage_wait_ready(2000u);
     if (!mp_storage_is_mounted()) return true;
-    uint32_t max_n = (a->echo_cap_samples > 0u) ? a->echo_cap_samples : (MP_AUDIO_RATE * 10u);
+    uint32_t max_n = (a->rec_cap_samples > 0u) ? a->rec_cap_samples : (MP_AUDIO_RATE * 10u);
     int16_t *tmp = (int16_t *)psram_calloc(max_n, sizeof(int16_t));
     if (!tmp) return false;
     uint32_t n = mp_audio_echo_copy_pcm(a, slot, tmp, max_n);
@@ -2273,9 +2286,9 @@ bool mp_hw_echo_save(mp_audio_t *a, int slot)
 bool mp_hw_echo_ensure_loaded(mp_audio_t *a, int slot)
 {
     if (!a || slot < 0 || slot >= MP_ECHO_SLOTS) return false;
-    if (a->echo_buf[slot] != NULL && a->echo_len[slot] > 0u) return true;
+    if (mp_audio_echo_samples(a, slot) > 0u) return true;
     if (!mp_storage_is_mounted()) return false;
-    uint32_t max_n = (a->echo_cap_samples > 0u) ? a->echo_cap_samples : (MP_AUDIO_RATE * 10u);
+    uint32_t max_n = (a->rec_cap_samples > 0u) ? a->rec_cap_samples : (MP_AUDIO_RATE * 10u);
     int16_t *tmp = (int16_t *)psram_calloc(max_n, sizeof(int16_t));
     if (!tmp) return false;
     uint32_t n = 0u;
@@ -2389,15 +2402,10 @@ static size_t s_wifi_rich_stage_n;
 static size_t s_wifi_rich_cache_n;
 static uint32_t s_wifi_rich_seq;
 
-void mosaico_product_wifi_scan_begin(uint16_t count);
-void mosaico_product_wifi_scan_item(const uint8_t *ssid, size_t ssid_len,
-                                    const uint8_t bssid[6], int8_t rssi,
-                                    uint8_t channel, bool secured);
-void mosaico_product_wifi_scan_end(void);
-
-void mosaico_product_wifi_scan_begin(uint16_t count)
+static void pocket_wifi_scan_begin(uint16_t count, void *ctx)
 {
     (void)count;
+    (void)ctx;
     if (!s_wifi_rich_mtx) return;
     xSemaphoreTake(s_wifi_rich_mtx, portMAX_DELAY);
     if (!s_wifi_rich_stage) {
@@ -2410,10 +2418,11 @@ void mosaico_product_wifi_scan_begin(uint16_t count)
     xSemaphoreGive(s_wifi_rich_mtx);
 }
 
-void mosaico_product_wifi_scan_item(const uint8_t *ssid, size_t ssid_len,
-                                    const uint8_t bssid[6], int8_t rssi,
-                                    uint8_t channel, bool secured)
+static void pocket_wifi_scan_item(const uint8_t *ssid, size_t ssid_len,
+                                  const uint8_t bssid[6], int8_t rssi,
+                                  uint8_t channel, bool secured, void *ctx)
 {
+    (void)ctx;
     if (!s_wifi_rich_mtx || !bssid) return;
     if (ssid_len > 32u) ssid_len = 32u;
     xSemaphoreTake(s_wifi_rich_mtx, portMAX_DELAY);
@@ -2456,8 +2465,9 @@ void mosaico_product_wifi_scan_item(const uint8_t *ssid, size_t ssid_len,
     xSemaphoreGive(s_wifi_rich_mtx);
 }
 
-void mosaico_product_wifi_scan_end(void)
+static void pocket_wifi_scan_end(void *ctx)
 {
+    (void)ctx;
     if (!s_wifi_rich_mtx) return;
     xSemaphoreTake(s_wifi_rich_mtx, portMAX_DELAY);
     if (!s_wifi_rich_stage || !s_wifi_rich_cache) {

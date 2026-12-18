@@ -1,6 +1,6 @@
 # 在 Pocket 添加一个 App
 
-在仓库根目录工作。固件使用 ESP-IDF 原生 C 接口，应用随固件编译。需要 Python 3、CMake、Clang 和可用的 Mosaico Framework。首次在独立检出中运行时设置环境变量 MOSAICO_FRAMEWORK_ROOT 指向框架根目录。预览还需要 Pillow。
+在仓库根目录工作。固件使用 ESP-IDF 原生 C 接口，应用随固件编译。需要 Python 3、CMake、Clang 和可用的 Mosaico Framework。首次在独立检出中运行时设置环境变量 MOSAICO_IDEA_SDK_ROOT 指向框架根目录。预览还需要 Pillow。
 
 ~~~sh
 tools/pocket.py new-app tea --category tools --template control --zh 泡茶 --en Tea --mcp

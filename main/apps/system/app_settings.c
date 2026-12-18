@@ -29,20 +29,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Semantic palette shared with Control Center. */
-#define VM_C_BG         mp_rgb565_rgb(0x09, 0x0A, 0x0B)
-#define VM_C_CARD       mp_rgb565_rgb(0x19, 0x1B, 0x1D)
-#define VM_C_CARD_PRESS MP_C_HERO
-#define VM_C_TILE       mp_rgb565_rgb(0x27, 0x2A, 0x2D)
-#define VM_C_BORDER     mp_rgb565_rgb(0x3D, 0x41, 0x45)
-#define VM_C_TEXT       mp_rgb565_rgb(0xF3, 0xF4, 0xF2)
-#define VM_C_SUB        mp_rgb565_rgb(0xB2, 0xB7, 0xBA)
-#define VM_C_MUTED      MP_C_GRAY4
-#define VM_C_ACCENT     mp_rgb565_rgb(0xFF, 0x64, 0x39)
-#define VM_C_ACCENT_LOW  mp_rgb565_rgb(0x33, 0x23, 0x1E)
-#define VM_C_OK  MP_C_OK
-#define VM_C_DANGER_TEXT mp_rgb565_rgb(0xFF, 0x8A, 0x85)
-#define VM_C_DANGER_FILL  MP_C_STOP
+/* Semantic palette unified with Mosaico Pocket OLED theme tokens. */
+#define VM_C_BG          MP_C_BG
+#define VM_C_CARD        MP_C_CARD
+#define VM_C_CARD_PRESS  MP_C_HERO
+#define VM_C_TILE        MP_C_HERO
+#define VM_C_BORDER      MP_C_GRAY5
+#define VM_C_TEXT        MP_C_TEXT
+#define VM_C_SUB         MP_C_GRAY3
+#define VM_C_MUTED       MP_C_GRAY4
+#define VM_C_ACCENT      MP_C_ORANGE
+#define VM_C_ACCENT_LOW  MP_C_ACCENT_LOW
+#define VM_C_OK          MP_C_OK
+#define VM_C_DANGER_TEXT MP_C_DANGER_TEXT
+#define VM_C_DANGER_FILL MP_C_STOP
 #define VM_C_DANGER_BG   mp_rgb565_rgb(0x2A, 0x17, 0x18)
 #define VM_C_DANGER_BD   mp_rgb565_rgb(0x7C, 0x35, 0x36)
 #define VM_C_WARN_BD     mp_rgb565_rgb(0x7A, 0x56, 0x18)
@@ -107,7 +107,8 @@ static const uint8_t k_root[] = {
     MP_SET_PAGE_WIFI, MP_SET_PAGE_DISPLAY, MP_SET_PAGE_LANGUAGE, MP_SET_PAGE_TIMEZONE,
     MP_SET_PAGE_SHARED, MP_SET_PAGE_IDEAS, MP_SET_PAGE_HELP, MP_SET_PAGE_ABOUT,
     MP_SET_PAGE_RESET, MP_SET_PAGE_XIAOZHI, MP_SET_PAGE_SOUND,
-    MP_SET_PAGE_NOTIFICATIONS, MP_SET_PAGE_HARDWARE, MP_SET_PAGE_PREFS
+    MP_SET_PAGE_NOTIFICATIONS, MP_SET_PAGE_HARDWARE, MP_SET_PAGE_PREFS,
+    MP_SET_PAGE_PRIVACY
 };
 
 static int root_y(int i) { return 88 * i + 16 * ((i >= 5) + (i >= 8) + (i >= 9)); }
@@ -348,9 +349,11 @@ static void draw_vm_row_h(mp_canvas_t *fb, int y, int h, bool pressed, int icon_
 {
     if (y + h < VM_VIEW_TOP || y > VM_VIEW_BOTTOM) return;
     mp_gfx_fill_round_rect(fb, 16, y, 448, h, 18, pressed ? VM_C_CARD_PRESS : VM_C_CARD);
+    mp_gfx_stroke_round_rect(fb, 16, y, 448, h, 18, 1, VM_C_BORDER,
+                             pressed ? MP_BORDER_FLOAT_A : MP_BORDER_CARD_A);
 
-    /* Left 52x52 r=12 icon tile */
-    uint16_t tile_bg = accent_tile ? VM_C_ACCENT_LOW : mp_rgb565_rgb(0x20, 0x23, 0x26);
+    /* Left 52x52 r=16 icon tile */
+    uint16_t tile_bg = accent_tile ? VM_C_ACCENT_LOW : VM_C_TILE;
     uint16_t ico_fg  = accent_tile ? VM_C_ACCENT : VM_C_TEXT;
     int tile_y = y + (h - 52) / 2;
     mp_gfx_fill_round_rect(fb, 30, tile_y, 52, 52, 16, tile_bg);
@@ -420,7 +423,7 @@ static void draw_vm_btn(mp_canvas_t *fb, int y, int h, const char *label, bool p
     if (y + h < VM_VIEW_TOP || y > VM_VIEW_BOTTOM) return;
     mp_gfx_fill_round_rect(fb, 24, y, 432, h, 16, primary ? VM_C_TEXT : VM_C_TILE);
     if (!primary) {
-        mp_gfx_stroke_round_rect(fb, 24, y, 432, h, 16, 1, VM_C_BORDER, 255);
+        mp_gfx_stroke_round_rect(fb, 24, y, 432, h, 16, 1, VM_C_BORDER, 145);
     }
     int lh = mp_font_line_height(MP_FONT_BODY);
     mp_font_draw_aligned(fb, MP_FONT_BODY, 24, y + (h - lh) / 2, 432, MP_ALIGN_CENTER,
@@ -447,13 +450,13 @@ static void draw_vm_kv_card_h(mp_canvas_t *fb, int y, const vm_kv_t *rows, int c
     int h = count * row_h;
     if (y + h < VM_VIEW_TOP || y > VM_VIEW_BOTTOM) return;
     mp_gfx_fill_round_rect(fb, 16, y, 448, h, 18, VM_C_CARD);
-    mp_gfx_stroke_round_rect(fb, 16, y, 448, h, 18, 1, VM_C_BORDER, 255);
+    mp_gfx_stroke_round_rect(fb, 16, y, 448, h, 18, 1, VM_C_BORDER, 145);
     int sm_lh = mp_font_line_height(MP_FONT_SM);
     int ty_off = (row_h - sm_lh) / 2;
     for (int i = 0; i < count; i++) {
         int ry = y + i * row_h;
         if (i > 0) {
-            mp_gfx_fill_rect(fb, 36, ry, 408, 1, VM_C_BORDER);
+            mp_gfx_hline(fb, 36, ry, 408, VM_C_BORDER, 110);
         }
         mp_font_draw(fb, MP_FONT_SM, 36, ry + ty_off, rows[i].key, VM_C_SUB, 255);
         int kw = mp_font_measure(MP_FONT_SM, rows[i].key);
@@ -564,6 +567,12 @@ bool mp_settings_back(mp_ctx_t *ctx, mp_settings_ui_t *ui)
         return true;
     }
     if (ui->page != MP_SET_PAGE_ROOT) {
+        if (ui->page == MP_SET_PAGE_PRIVACY && ui->pin_step != 0u) {
+            ui->pin_step = 0u;
+            ui->pin_len = 0u;
+            if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+            return true;
+        }
         if (ui->page == MP_SET_PAGE_RESET) {
             ui->reset_mode = (uint8_t)MP_RESET_SYSTEM_ONLY;
             ui->reset_prompt = false;
@@ -822,6 +831,13 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
                 break;
             case MP_SET_PAGE_PREFS:
                 title = en ? "Reset Pocket" : "重置 Pocket"; sub = en ? "Local preferences & records" : "应用偏好与本机记录"; icon = 7; break;
+            case MP_SET_PAGE_PRIVACY:
+                title = en ? "Privacy & Lock" : "隐私安全"; icon = 5;
+                snprintf(value, sizeof(value), "%s · %s",
+                         mp_privacy_pin_on(cfg) ? (en ? "PIN On" : "密码开") : (en ? "PIN Off" : "密码关"),
+                         mp_privacy_hide_location(cfg) ? (en ? "Loc Hidden" : "隐藏位置") : (en ? "Loc On" : "位置开"));
+                sub = value;
+                break;
             }
             draw_vm_row(fb, y, ui->pressed_idx == i, icon, icon == 1, title, sub, col, true, -1);
         }
@@ -1150,6 +1166,8 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
             mp_gfx_fill_round_rect(fb, 16, ry, 448, VM_TZ_ROW_H, 16, bg);
             if (sel) {
                 mp_gfx_stroke_round_rect(fb, 16, ry, 448, VM_TZ_ROW_H, 16, 1, VM_C_ACCENT, 255);
+            } else {
+                mp_gfx_stroke_round_rect(fb, 16, ry, 448, VM_TZ_ROW_H, 16, 1, VM_C_BORDER, MP_BORDER_CARD_A);
             }
             mp_font_draw_aligned(fb, MP_FONT_BODY, 34, ry + 10, 244, MP_ALIGN_LEFT,
                                  en ? e->en : e->zh, VM_C_TEXT, 255);
@@ -1347,6 +1365,53 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
                     : "请先保存当前进度。重启进入 Vibe Mode 后，可在设置中管理 IDEA 或检查更新。"), VM_C_TEXT, 255);
         draw_vm_tile(fb, 24, 354, 196, 84, en ? "Cancel" : "取消", false);
         draw_vm_tile(fb, 232, 354, 224, 84, ui->waiting ? "..." : en ? "Restart" : "确认重启", true);
+    } else if (ui->page == MP_SET_PAGE_PRIVACY) {
+        if (ui->pin_step == 0u) {
+            bool pin_on = mp_privacy_pin_on(cfg);
+            bool hide_loc = mp_privacy_hide_location(cfg);
+            bool lob = mp_privacy_lock_on_boot(cfg);
+            int y0 = VM_VIEW_TOP + 8;
+            draw_vm_row(fb, y0, false, 5, false, en ? "Hide Location" : "位置隐私（隐藏城市）",
+                        hide_loc ? (en ? "Badge & Radio hidden" : "工牌与电台隐藏城市")
+                                 : (en ? "Share coarse city" : "允许显示粗略城市"),
+                        hide_loc ? MP_C_ORANGE : MP_C_TEXT_SEC, false, hide_loc ? 1 : 0);
+            draw_vm_row(fb, y0 + 92, false, 5, false, en ? "Screen PIN Lock" : "4 位锁屏密码",
+                        pin_on ? (en ? "Tap to disable PIN" : "已开启，点按关闭")
+                               : (en ? "Protect wake from AOD" : "息屏唤醒需输入密码"),
+                        pin_on ? MP_C_ORANGE : MP_C_TEXT_SEC, true, pin_on ? 1 : 0);
+            if (pin_on) {
+                draw_vm_row(fb, y0 + 184, false, 5, false, en ? "Lock on Boot" : "开机自动锁定",
+                            lob ? (en ? "Enabled" : "已开启") : (en ? "Disabled" : "已关闭"),
+                            lob ? MP_C_ORANGE : MP_C_TEXT_SEC, false, lob ? 1 : 0);
+            }
+            mp_font_draw_wrapped(fb, MP_FONT_SM, 24, y0 + (pin_on ? 278 : 196), 432, 2,
+                                 en ? "USB debug & Vibe Mode reset always remain available."
+                                    : "提示：忘记密码可通过 Vibe Mode 重置设置恢复。",
+                                 MP_C_TEXT_SEC, 255);
+        } else {
+            const char *pt = ui->pin_step == 2u ? (en ? "Enter new 4-digit PIN" : "输入新 4 位密码")
+                           : ui->pin_step == 3u ? (en ? "Confirm new PIN" : "再次输入确认")
+                           : (en ? "Enter current PIN" : "输入当前密码");
+            mp_font_draw_aligned(fb, MP_FONT_BODY, 24, VM_VIEW_TOP + 6, 432, MP_ALIGN_CENTER, pt, VM_C_TEXT, 255);
+            for (int i = 0; i < 4; ++i) {
+                int dx = 186 + i * 36;
+                if (i < (int)ui->pin_len) mp_gfx_fill_circle(fb, (float)dx, (float)(VM_VIEW_TOP + 54), 9.0f, MP_C_ORANGE, 255);
+                else mp_gfx_stroke_circle(fb, (float)dx, (float)(VM_VIEW_TOP + 54), 9.0f, 2.0f, MP_C_GRAY4, 255);
+            }
+            for (int r = 0; r < 4; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    int kx = 72 + c * 116, ky = VM_VIEW_TOP + 82 + r * 66;
+                    int k = (r < 3) ? (r * 3 + c + 1) : (c == 0 ? -2 : (c == 1 ? 0 : -3));
+                    mp_gfx_fill_round_rect(fb, kx, ky, 104, 56, 14, VM_C_TILE);
+                    char lbl[4];
+                    if (k >= 0) snprintf(lbl, sizeof(lbl), "%d", k);
+                    else if (k == -2) snprintf(lbl, sizeof(lbl), "C");
+                    else snprintf(lbl, sizeof(lbl), "<");
+                    int lh = mp_font_line_height(MP_FONT_LG);
+                    mp_font_draw_aligned(fb, MP_FONT_LG, kx, ky + (56 - lh) / 2, 104, MP_ALIGN_CENTER, lbl, VM_C_TEXT, 255);
+                }
+            }
+        }
     } else if (ui->page == MP_SET_PAGE_SHARED || ui->page == MP_SET_PAGE_DETAIL ||
                ui->page == MP_SET_PAGE_DELETE || ui->page == MP_SET_PAGE_EDIT) {
         mp_shared_render(ctx, ui, fb);
@@ -1474,6 +1539,7 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
     case MP_SET_PAGE_ABOUT:    hdr = en ? "About" : "关于本机"; break;
     case MP_SET_PAGE_RESET: hdr = en ? "Factory Reset" : "恢复出厂设置"; break;
     case MP_SET_PAGE_PREFS: hdr = en ? "Reset Pocket" : "重置 Pocket"; break;
+    case MP_SET_PAGE_PRIVACY: hdr = en ? "Privacy & Lock" : "隐私安全"; break;
     case MP_SET_PAGE_SHARED: case MP_SET_PAGE_DETAIL: hdr = en ? "Shared Info" : "共享信息"; break;
     case MP_SET_PAGE_EDIT: hdr = en ? "Edit shared key" : "编辑共享信息"; break;
     case MP_SET_PAGE_DELETE: hdr = en ? "Delete key" : "删除字段"; break;
@@ -1497,7 +1563,7 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
         reset_media_counts(&photos, &echos, &mounting);
         mp_gfx_dim_rect(fb, 0, 0, MP_LCD_W, MP_LCD_H, 200u);
         mp_gfx_fill_round_rect(fb, 28, 36, 424, 408, 28, VM_C_CARD);
-        mp_gfx_stroke_round_rect(fb, 28, 36, 424, 408, 28, 1, VM_C_BORDER, 255);
+        mp_gfx_stroke_round_rect(fb, 28, 36, 424, 408, 28, 1, VM_C_BORDER, MP_BORDER_FLOAT_A);
         mp_font_draw_aligned(fb, MP_FONT_BODY, 44, 54, 392, MP_ALIGN_CENTER,
                              en ? "Erase photos too?" : "是否同时清理图片？", VM_C_TEXT, 255);
         mp_font_draw_aligned(fb, MP_FONT_SM, 44, 86, 392, MP_ALIGN_CENTER,
@@ -1652,7 +1718,73 @@ static void handle_settings_tap(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int 
         }
         if (ui->page == MP_SET_PAGE_SHARED || ui->page == MP_SET_PAGE_IDEAS)
             mp_shared_open(ctx, ui, ui->page);
+        if (ui->page == MP_SET_PAGE_PRIVACY) { ui->pin_step = 0u; ui->pin_len = 0u; }
         mp_shell_feedback(ctx);
+        return;
+    } else if (ui->page == MP_SET_PAGE_PRIVACY) {
+        bool is_en = cfg->lang_en != 0u;
+        if (ui->pin_step == 0u) {
+            int y0 = VM_VIEW_TOP + 8;
+            if (y >= y0 && y < y0 + 80) {
+                mp_privacy_set_hide_location(cfg, !mp_privacy_hide_location(cfg));
+                if (ctx->request_save) ctx->request_save(ctx);
+                mp_shell_feedback(ctx);
+            } else if (y >= y0 + 92 && y < y0 + 172) {
+                ui->pin_len = 0u;
+                ui->pin_step = mp_privacy_pin_on(cfg) ? 4u : 2u;
+                mp_shell_feedback(ctx);
+            } else if (mp_privacy_pin_on(cfg) && y >= y0 + 184 && y < y0 + 264) {
+                mp_privacy_set_lock_on_boot(cfg, !mp_privacy_lock_on_boot(cfg));
+                if (ctx->request_save) ctx->request_save(ctx);
+                mp_shell_feedback(ctx);
+            }
+        } else {
+            int k = -1;
+            for (int r = 0; r < 4; ++r) {
+                int ky = VM_VIEW_TOP + 82 + r * 66;
+                if (y < ky || y >= ky + 56) continue;
+                for (int c = 0; c < 3; ++c) {
+                    int kx = 72 + c * 116;
+                    if (x >= kx && x < kx + 104) k = (r < 3) ? (r * 3 + c + 1) : (c == 0 ? -2 : (c == 1 ? 0 : -3));
+                }
+            }
+            if (k == -2) ui->pin_len = 0u;
+            else if (k == -3 && ui->pin_len > 0u) ui->pin_len--;
+            else if (k >= 0 && ui->pin_len < 4u) {
+                ui->pin_buf[ui->pin_len++] = (char)('0' + k);
+                mp_shell_feedback(ctx);
+                if (ui->pin_len == 4u) {
+                    if (ui->pin_step == 2u) {
+                        memcpy(ui->pin_first, ui->pin_buf, 4u);
+                        ui->pin_step = 3u;
+                        ui->pin_len = 0u;
+                    } else if (ui->pin_step == 3u) {
+                        if (memcmp(ui->pin_first, ui->pin_buf, 4u) == 0) {
+                            uint32_t salt = ctx->now_ms ^ 0x5A1793E1u;
+                            mp_privacy_set_pin(cfg, ui->pin_buf, salt);
+                            if (ctx->request_save) ctx->request_save(ctx);
+                            if (ctx->toast) ctx->toast(ctx, is_en ? "PIN enabled" : "锁屏密码已开启");
+                            ui->pin_step = 0u;
+                        } else {
+                            if (ctx->toast) ctx->toast(ctx, is_en ? "PIN mismatch" : "两次输入不一致");
+                            ui->pin_step = 2u;
+                        }
+                        ui->pin_len = 0u;
+                    } else if (ui->pin_step == 4u) {
+                        if (mp_privacy_verify_pin(cfg, ui->pin_buf)) {
+                            mp_privacy_clear_pin(cfg);
+                            if (ctx->request_save) ctx->request_save(ctx);
+                            if (ctx->toast) ctx->toast(ctx, is_en ? "PIN disabled" : "锁屏密码已关闭");
+                            ui->pin_step = 0u;
+                        } else if (ctx->toast) {
+                            ctx->toast(ctx, is_en ? "Wrong PIN" : "密码错误");
+                        }
+                        ui->pin_len = 0u;
+                    }
+                    memset(ui->pin_buf, 0, sizeof(ui->pin_buf));
+                }
+            }
+        }
         return;
     } else if (ui->page == MP_SET_PAGE_SHARED || ui->page == MP_SET_PAGE_DETAIL ||
                ui->page == MP_SET_PAGE_DELETE || ui->page == MP_SET_PAGE_EDIT) {

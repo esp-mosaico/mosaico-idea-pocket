@@ -11,7 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef ESP_PLATFORM
-#include "mp_nand_device.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -76,9 +75,8 @@ static void *write_photo(void *arg)
                                     frame->sentry, frame->epoch, NULL, 0);
 #ifdef ESP_PLATFORM
     int64_t done = esp_timer_get_time();
-    ESP_LOGI("mp_photo", "write ok=%d ms=%u total_ms=%u seed_ms=%d blocks=%d", ok,
-             (unsigned)((done - start) / 1000), (unsigned)((done - frame->shutter_us) / 1000),
-             mp_nand_prepare_ms(), mp_nand_seed_blocks());
+    ESP_LOGI("mp_photo", "write ok=%d ms=%u total_ms=%u", ok,
+             (unsigned)((done - start) / 1000), (unsigned)((done - frame->shutter_us) / 1000));
 #endif
     atomic_store(&job.status, ok ? PHOTO_SAVED : PHOTO_FAILED);
 #ifdef ESP_PLATFORM

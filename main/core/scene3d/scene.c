@@ -290,6 +290,8 @@ static void draw_header(mp_scene_t *s, mp_canvas_t *fb, const char *title)
     mp_icon_chevron_left(fb, 42, 34, 22, s->pressed == BACK ? MP_C_ORANGE : MP_C_TEXT);
     mp_ui_label(fb, (mp_box_t){76, 4, 170, 60}, MP_TYPE_LABEL, MP_ALIGN_LEFT, title, MP_C_TEXT);
     mp_gfx_fill_round_rect(fb, ZOOM_X, ZOOM_Y, ZOOM_W * 3, ZOOM_H, ZOOM_H / 2, MP_C_CARD);
+    mp_gfx_stroke_round_rect(fb, ZOOM_X, ZOOM_Y, ZOOM_W * 3, ZOOM_H, ZOOM_H / 2, 1,
+                             MP_C_GRAY5, MP_BORDER_FLOAT_A);
     if (s->pressed >= MINUS && s->pressed <= PLUS)
         mp_gfx_fill_round_rect(fb, ZOOM_X + ZOOM_W * (s->pressed - MINUS), ZOOM_Y, ZOOM_W,
                                ZOOM_H, ZOOM_H / 2, MP_C_GRAY5);

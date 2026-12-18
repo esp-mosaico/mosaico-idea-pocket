@@ -1,0 +1,11 @@
+{
+  "id": 40,
+  "slug": "undercover",
+  "zh": "谁是卧底",
+  "en": "Undercover",
+  "template": "immersive",
+  "icon": "undercover",
+  "aliases": ["卧底", "卧底游戏", "聚会游戏", "party game"],
+  "actions": ["status", "new_game"],
+  "service": false
+}

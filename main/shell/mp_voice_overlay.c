@@ -72,12 +72,12 @@ void mp_voice_overlay_render(mp_shell_t *sh, mp_canvas_t *fb)
     }
 
     mp_gfx_dim_rect(fb, 0, 0, MP_LCD_W, MP_LCD_H, 205);
-    uint16_t c_card = mp_rgb565_rgb(0x19, 0x1B, 0x1D);
-    uint16_t c_tile = mp_rgb565_rgb(0x27, 0x2A, 0x2D);
-    uint16_t c_bdr  = mp_rgb565_rgb(0x3D, 0x41, 0x45);
-    uint16_t c_acc  = mp_rgb565_rgb(0xFF, 0x64, 0x39);
+    uint16_t c_card = MP_C_CARD;
+    uint16_t c_tile = MP_C_HERO;
+    uint16_t c_bdr  = MP_C_GRAY5;
+    uint16_t c_acc  = MP_C_ORANGE;
     mp_gfx_fill_round_rect(fb, 20, 74, 440, 332, 24, c_card);
-    mp_gfx_stroke_round_rect(fb, 20, 74, 440, 332, 24, 1, c_bdr, 255);
+    mp_gfx_stroke_round_rect(fb, 20, 74, 440, 332, 24, 1, c_bdr, MP_BORDER_FLOAT_A);
 
     /* Top header + clean status badge */
     mp_gfx_fill_round_rect(fb, 44, 100, 12, 12, 3, c_acc);
@@ -102,7 +102,8 @@ void mp_voice_overlay_render(mp_shell_t *sh, mp_canvas_t *fb)
     }
 
     /* Transcript box */
-    mp_gfx_fill_round_rect(fb, 40, 214, 400, 104, 18, mp_rgb565_rgb(0x12, 0x14, 0x16));
+    mp_gfx_fill_round_rect(fb, 40, 214, 400, 104, 18, MP_C_PAGE);
+    mp_gfx_stroke_round_rect(fb, 40, 214, 400, 104, 18, 1, c_bdr, 95);
     const char *msg = s->last_ai_text[0] ? s->last_ai_text
                     : (s->last_user_text[0] ? s->last_user_text
                        : (en ? "Say: Open Tuner / Start 25m Pomodoro / Roll 2 dice"

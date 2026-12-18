@@ -74,6 +74,16 @@ typedef struct mp_bg {
     uint32_t noise_rem_ms;
     uint32_t noise_total_ms;
 
+    /* Online radio background playback (mutually exclusive with white noise & NetEase) */
+    bool radio_playing, radio_paused;
+    uint8_t radio_cmd; /* 0=none, 1=toggle/resume, 2=pause, 3=stop (consumed by radio service) */
+    char radio_station[40];
+
+    /* NetEase Cloud Music Wi-Fi background playback */
+    bool ncm_playing, ncm_paused;
+    uint8_t ncm_cmd; /* 0=none, 1=toggle/resume, 2=pause, 3=stop (consumed by netease service) */
+    char ncm_title[40];
+
     /* Alarm trigger guard (last minute fired) */
     int32_t alarm_last_min[2];
     uint32_t alarm_snooze_ms[2];
@@ -115,6 +125,14 @@ void mp_bg_pomo_reset(mp_bg_t *bg);
 void mp_bg_noise_start(mp_bg_t *bg, uint8_t minutes);
 void mp_bg_noise_toggle(mp_bg_t *bg);
 void mp_bg_noise_stop(mp_bg_t *bg);
+
+void mp_bg_radio_set(mp_bg_t *bg, bool playing, bool paused, const char *station);
+void mp_bg_radio_toggle(mp_bg_t *bg);
+void mp_bg_radio_stop(mp_bg_t *bg);
+
+void mp_bg_ncm_set(mp_bg_t *bg, bool playing, bool paused, const char *title);
+void mp_bg_ncm_toggle(mp_bg_t *bg);
+void mp_bg_ncm_stop(mp_bg_t *bg);
 
 bool mp_bg_is_dnd_now(const mp_store_t *store, uint8_t hour);
 bool mp_bg_any_active(const mp_bg_t *bg);

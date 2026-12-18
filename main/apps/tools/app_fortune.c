@@ -290,10 +290,383 @@ static bool fm_cache_init(fortune_state_t *st)
     return true;
 }
 
+/* ============================================================================
+ * Procedural Synthesis for 45 Geometric / Engraved Fortune Assets
+ * (LOT, ANSWER_COVER, ANSWER_PAGE, TAROT_BACK, ASTRO_PAPER, 3 astro backs,
+ *  and 36 astro faces; ASTRO_BG is omitted because ground is already #141312.)
+ * ========================================================================== */
+static uint32_t fm_hash2(int x, int y, uint32_t seed)
+{
+    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + seed * 1442695041u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+
+static void fm_draw_diamond(mp_canvas_t *c, float cx, float cy, float rx, float ry,
+                            float thick, uint16_t col, uint8_t alpha)
+{
+    mp_gfx_line(c, cx, cy - ry, cx + rx, cy, thick, col, alpha);
+    mp_gfx_line(c, cx + rx, cy, cx, cy + ry, thick, col, alpha);
+    mp_gfx_line(c, cx, cy + ry, cx - rx, cy, thick, col, alpha);
+    mp_gfx_line(c, cx - rx, cy, cx, cy - ry, thick, col, alpha);
+}
+
+static void fm_draw_ellipse(mp_canvas_t *c, float cx, float cy, float rx, float ry,
+                            float tilt, float thick, uint16_t col, uint8_t alpha)
+{
+    const int segs = 36;
+    float ct = mp_cosf(tilt), st = mp_sinf(tilt);
+    float px = 0.0f, py = 0.0f;
+    for (int i = 0; i <= segs; ++i) {
+        float a = (float)i * (2.0f * FM_PI / (float)segs);
+        float lx = mp_cosf(a) * rx;
+        float ly = mp_sinf(a) * ry;
+        float x = cx + lx * ct - ly * st;
+        float y = cy + lx * st + ly * ct;
+        if (i > 0) mp_gfx_line(c, px, py, x, y, thick, col, alpha);
+        px = x; py = y;
+    }
+}
+
+static void fm_draw_star4(mp_canvas_t *c, float cx, float cy, float r_out, float r_in,
+                          uint16_t col, uint8_t alpha)
+{
+    for (int i = 0; i < 4; ++i) {
+        float a0 = (float)i * (FM_PI * 0.5f);
+        float al = a0 - FM_PI * 0.25f;
+        float ar = a0 + FM_PI * 0.25f;
+        mp_gfx_fill_tri(c, cx, cy,
+                        cx + mp_cosf(a0) * r_out, cy + mp_sinf(a0) * r_out,
+                        cx + mp_cosf(al) * r_in, cy + mp_sinf(al) * r_in, col, alpha);
+        mp_gfx_fill_tri(c, cx, cy,
+                        cx + mp_cosf(a0) * r_out, cy + mp_sinf(a0) * r_out,
+                        cx + mp_cosf(ar) * r_in, cy + mp_sinf(ar) * r_in, col, alpha);
+    }
+}
+
+static void fm_draw_corners(mp_canvas_t *c, int x, int y, int w, int h, int len,
+                            uint16_t col, uint8_t alpha)
+{
+    mp_gfx_hline(c, x, y, len, col, alpha);
+    mp_gfx_vline(c, x, y, len, col, alpha);
+    mp_gfx_hline(c, x + w - len, y, len, col, alpha);
+    mp_gfx_vline(c, x + w - 1, y, len, col, alpha);
+    mp_gfx_hline(c, x, y + h - 1, len, col, alpha);
+    mp_gfx_vline(c, x, y + h - len, len, col, alpha);
+    mp_gfx_hline(c, x + w - len, y + h - 1, len, col, alpha);
+    mp_gfx_vline(c, x + w - 1, y + h - len, len, col, alpha);
+}
+
+static void fm_draw_astro_frame(mp_canvas_t *c, int w, int h, int top_y,
+                                uint16_t ink, uint16_t accent)
+{
+    int pad = 8;
+    int fw = w - pad * 2;
+    int fh = h - top_y - pad;
+    mp_gfx_stroke_round_rect(c, pad, top_y, fw, fh, 6, 1, ink, 175u);
+    mp_gfx_stroke_round_rect(c, pad + 5, top_y + 5, fw - 10, fh - 10, 4, 1, ink, 95u);
+    fm_draw_corners(c, pad + 9, top_y + 9, fw - 18, fh - 18, 9, accent, 195u);
+    mp_gfx_fill_circle(c, (float)w * 0.5f, (float)(top_y + 2), 2.2f, accent, 210u);
+    mp_gfx_fill_circle(c, (float)w * 0.5f, (float)(h - pad - 2), 2.2f, accent, 210u);
+}
+
+static bool fm_synth_slot(const fortune_state_t *st, int img_id,
+                          uint16_t *pix, size_t cap, int *out_w, int *out_h)
+{
+    int w = 0, h = 0;
+    if (!mp_fp_image_dims(&st->pack, img_id, &w, &h) || w <= 0 || h <= 0) return false;
+    if ((size_t)w * (size_t)h > cap) return false;
+
+    mp_canvas_t cv;
+    mp_canvas_init(&cv, pix, w, h);
+
+    const uint16_t c_gold   = mp_rgb565(0xC8A464u);
+    const uint16_t c_gold_d = mp_rgb565(0x7C643Bu);
+    const uint16_t c_ink    = mp_rgb565(0x231F1Au);
+    const uint16_t c_ink_m  = mp_rgb565(0x6D6356u);
+    const uint16_t c_verm   = mp_rgb565(0xB83A22u);
+
+    if (img_id == MP_FP_IMG_LOT) {
+        /* Black background for MP_BLEND_LIGHTEN; warm bamboo slip with notched vermilion head */
+        mp_canvas_clear(&cv, 0x0000u);
+        int sx = 34, sy = 16, sw = w - 68, sh = h - 32;
+        int cap_h = 58;
+        const float inv_sh = 1.0f / (float)sh;
+        const float inv_sw = 2.0f / (float)sw;
+        for (int y = sy; y < sy + sh; ++y) {
+            float ty = (float)(y - sy) * inv_sh;
+            int taper = (y < sy + 18) ? (sy + 18 - y) : 0;
+            int lx = sx + taper, rx = sx + sw - taper;
+            bool is_cap = y < sy + cap_h;
+            float br = is_cap ? (210.0f - 18.0f * ty) : (235.0f - 18.0f * ty);
+            float bg = is_cap ? (66.0f - 8.0f * ty)   : (223.0f - 22.0f * ty);
+            float bb = is_cap ? (42.0f - 6.0f * ty)   : (198.0f - 26.0f * ty);
+            uint16_t *row = pix + (size_t)y * (size_t)w;
+            for (int x = lx; x < rx; ++x) {
+                float nx = (float)(x - sx) * inv_sw - 1.0f;
+                float edge = 1.0f - 0.16f * nx * nx;
+                int grain = (int)(fm_hash2(x, y / 10, 7u) & 7u) - 3;
+                int g2 = is_cap ? (grain / 2) : grain;
+                int r = (int)(br * edge) + grain;
+                int g = (int)(bg * edge) + g2;
+                int b = (int)(bb * edge) + g2;
+                row[x] = mp_rgb565_rgb(
+                    (uint8_t)mp_clampi(r, 0, 255),
+                    (uint8_t)mp_clampi(g, 0, 255),
+                    (uint8_t)mp_clampi(b, 0, 255));
+            }
+        }
+        mp_gfx_hline(&cv, sx + 1, sy + cap_h, sw - 2, mp_rgb565(0x8C2B19u), 240u);
+        mp_gfx_stroke_round_rect(&cv, sx + 14, sy + cap_h + 16, sw - 28, sh - cap_h - 34,
+                                 4, 1, mp_rgb565(0xA99778u), 190u);
+        fm_draw_corners(&cv, sx + 19, sy + cap_h + 21, sw - 38, sh - cap_h - 44,
+                        10, c_verm, 175u);
+        mp_gfx_fill_circle(&cv, (float)w * 0.5f, (float)(sy + 30), 6.0f, mp_rgb565(0xEFE4CEu), 140u);
+        mp_gfx_stroke_circle(&cv, (float)w * 0.5f, (float)(sy + 30), 10.0f, 1.2f, mp_rgb565(0xEFE4CEu), 120u);
+    } else if (img_id == MP_FP_IMG_ANSWER_COVER) {
+        mp_canvas_clear(&cv, FM_C_BOOK_BG);
+        /* Layered cream page edge peeking on right & bottom */
+        mp_gfx_fill_round_rect(&cv, 34, 16, 366, 304, 10, mp_rgb565(0xD8D0C0u));
+        for (int y = 24; y < 312; y += 3) {
+            mp_gfx_hline(&cv, 390, y, 8, mp_rgb565(0xB6AC99u), 200u);
+        }
+        /* Matte charcoal hardcover with leather vertical shading + spine ridge at x=50 */
+        mp_gfx_fill_vgrad_round_rect(&cv, 22, 10, 368, 308, 10, 0x262320u, 0x191715u);
+        mp_gfx_fill_rect(&cv, 22, 10, 28, 308, mp_rgb565(0x161412u));
+        mp_gfx_vline(&cv, 49, 14, 300, mp_rgb565(0x0D0C0Bu), 240u);
+        mp_gfx_vline(&cv, 51, 14, 300, mp_rgb565(0x3A3530u), 180u);
+        mp_gfx_vline(&cv, 56, 18, 292, c_gold_d, 140u);
+        /* Spine foil bands */
+        for (int i = 0; i < 4; ++i) {
+            int by = 48 + i * 74;
+            mp_gfx_fill_rect(&cv, 26, by, 20, 2, c_gold_d);
+        }
+        mp_gfx_stroke_round_rect(&cv, 22, 10, 368, 308, 10, 1, mp_rgb565(0x3E3832u), 200u);
+        mp_gfx_stroke_round_rect(&cv, 72, 28, 296, 272, 6, 1, c_gold, 170u);
+        mp_gfx_stroke_round_rect(&cv, 78, 34, 284, 260, 4, 1, c_gold_d, 120u);
+        fm_draw_corners(&cv, 84, 40, 272, 248, 14, c_gold, 210u);
+        /* Central embossed crest & gold title */
+        float bcx = 220.0f;
+        fm_draw_diamond(&cv, bcx, 104.0f, 18.0f, 18.0f, 1.4f, c_gold, 210u);
+        fm_draw_star4(&cv, bcx, 104.0f, 9.0f, 2.8f, FM_C_ACCENT, 230u);
+        mp_font_draw_aligned(&cv, MP_FONT_LG, 88, 144, 264, MP_ALIGN_CENTER, "答案之书", FM_C_INK, 255u);
+        mp_gfx_hline(&cv, 168, 188, 104, c_gold_d, 190u);
+        mp_font_draw_aligned(&cv, MP_FONT_SM, 88, 202, 264, MP_ALIGN_CENTER,
+                             "THE BOOK OF ANSWERS", c_gold, 210u);
+        mp_gfx_fill_circle(&cv, bcx, 244.0f, 3.0f, FM_C_ACCENT, 220u);
+    } else if (img_id == MP_FP_IMG_ANSWER_PAGE) {
+        mp_canvas_clear(&cv, FM_C_BOOK_BG);
+        mp_gfx_fill_round_rect(&cv, 22, 10, 376, 313, 10, mp_rgb565(0x1D1B18u));
+        mp_gfx_fill_round_rect(&cv, 32, 14, 362, 304, 6, mp_rgb565(0xD3CBBBu));
+        mp_gfx_fill_round_rect(&cv, 46, 17, 344, 297, 4, mp_rgb565(0xE1D9C9u));
+        mp_gfx_fill_rect(&cv, 50, 20, 338, 290, FM_C_PAPER);
+        /* Subtle left spine gutter gradient (x=50..82) */
+        for (int dx = 0; dx < 32; ++dx) {
+            uint8_t a = (uint8_t)(((32 - dx) * (32 - dx) * 90) / (32 * 32));
+            mp_gfx_vline(&cv, 50 + dx, 20, 290, mp_rgb565(0x2A231Bu), a);
+        }
+        /* Subtle top/bottom editorial rules leaving text box (x=82..358, y=90..260) clear */
+        mp_gfx_hline(&cv, 84, 52, 276, mp_rgb565(0xC9BFAEu), 200u);
+        mp_gfx_hline(&cv, 84, 282, 276, mp_rgb565(0xC9BFAEu), 200u);
+        mp_gfx_fill_circle(&cv, 222.0f, 52.0f, 2.5f, c_verm, 180u);
+        mp_gfx_fill_circle(&cv, 222.0f, 282.0f, 2.5f, c_verm, 180u);
+    } else if (img_id == MP_FP_IMG_TAROT_BACK) {
+        mp_gfx_fill_vgrad_round_rect(&cv, 0, 0, w, h, 8, 0x201D1Au, 0x151311u);
+        mp_gfx_stroke_round_rect(&cv, 7, 7, w - 14, h - 14, 6, 1, c_gold, 210u);
+        mp_gfx_stroke_round_rect(&cv, 13, 13, w - 26, h - 26, 4, 1, c_gold_d, 150u);
+        fm_draw_corners(&cv, 18, 18, w - 36, h - 36, 14, c_gold, 220u);
+        float cx = (float)w * 0.5f, cy = (float)h * 0.5f;
+        fm_draw_diamond(&cv, cx, cy, 62.0f, 114.0f, 1.3f, c_gold, 190u);
+        fm_draw_diamond(&cv, cx, cy, 50.0f, 94.0f, 1.0f, c_gold_d, 140u);
+        mp_gfx_stroke_circle(&cv, cx, cy, 42.0f, 1.4f, c_gold, 210u);
+        mp_gfx_stroke_circle(&cv, cx, cy, 30.0f, 1.0f, c_gold_d, 155u);
+        for (int i = 0; i < 12; ++i) {
+            float a = (float)i * (FM_PI / 6.0f);
+            float r0 = (i % 3 == 0) ? 18.0f : 31.0f;
+            mp_gfx_line(&cv, cx + mp_cosf(a) * r0, cy + mp_sinf(a) * r0,
+                        cx + mp_cosf(a) * 41.0f, cy + mp_sinf(a) * 41.0f,
+                        (i % 3 == 0) ? 1.4f : 1.0f, c_gold, 190u);
+        }
+        fm_draw_star4(&cv, cx, cy, 20.0f, 5.5f, c_gold, 235u);
+        mp_gfx_fill_circle(&cv, cx, cy, 4.0f, FM_C_ACCENT, 255u);
+        /* Top & bottom crescent accents */
+        fm_draw_star4(&cv, cx, 48.0f, 8.0f, 2.5f, c_gold, 210u);
+        fm_draw_star4(&cv, cx, (float)h - 48.0f, 8.0f, 2.5f, c_gold, 210u);
+        mp_gfx_fill_circle(&cv, 30.0f, 30.0f, 2.2f, FM_C_ACCENT, 200u);
+        mp_gfx_fill_circle(&cv, (float)w - 30.0f, 30.0f, 2.2f, FM_C_ACCENT, 200u);
+        mp_gfx_fill_circle(&cv, 30.0f, (float)h - 30.0f, 2.2f, FM_C_ACCENT, 200u);
+        mp_gfx_fill_circle(&cv, (float)w - 30.0f, (float)h - 30.0f, 2.2f, FM_C_ACCENT, 200u);
+    } else if (img_id == MP_FP_IMG_ASTRO_BG) {
+        return false; /* Ground is already cleared to FM_C_GROUND (#141312). */
+    } else if (img_id == MP_FP_IMG_ASTRO_PAPER) {
+        mp_canvas_clear(&cv, FM_C_GROUND);
+        mp_gfx_fill_vgrad_round_rect(&cv, 0, 0, w, h, 10, 0xF3EDE2u, 0xE7DFCFu);
+        mp_gfx_stroke_round_rect(&cv, 0, 0, w, h, 10, 1, mp_rgb565(0xCEC4B2u), 240u);
+        mp_gfx_stroke_round_rect(&cv, 6, 6, w - 12, h - 12, 7, 1, mp_rgb565(0xC2B6A1u), 190u);
+        mp_gfx_fill_circle(&cv, 14.0f, 14.0f, 1.8f, c_verm, 150u);
+        mp_gfx_fill_circle(&cv, (float)w - 14.0f, 14.0f, 1.8f, c_verm, 150u);
+        mp_gfx_fill_circle(&cv, 14.0f, (float)h - 14.0f, 1.8f, c_verm, 150u);
+        mp_gfx_fill_circle(&cv, (float)w - 14.0f, (float)h - 14.0f, 1.8f, c_verm, 150u);
+    } else if (img_id == MP_FP_IMG_ASTRO_BACK_BODY ||
+               img_id == MP_FP_IMG_ASTRO_BACK_SIGN ||
+               img_id == MP_FP_IMG_ASTRO_BACK_HOUSE) {
+        /* Pure white background for MP_BLEND_MULTIPLY over warm astro paper */
+        mp_canvas_clear(&cv, 0xFFFFu);
+        fm_draw_astro_frame(&cv, w, h, 26, c_ink, c_verm);
+        float cx = (float)w * 0.5f, cy = (float)h * 0.5f + 12.0f;
+        if (img_id == MP_FP_IMG_ASTRO_BACK_BODY) {
+            mp_gfx_stroke_circle(&cv, cx, cy, 40.0f, 1.4f, c_ink, 220u);
+            fm_draw_ellipse(&cv, cx, cy, 40.0f, 16.0f, 0.45f, 1.2f, c_ink_m, 200u);
+            fm_draw_ellipse(&cv, cx, cy, 40.0f, 16.0f, -0.45f, 1.2f, c_ink_m, 200u);
+            fm_draw_ellipse(&cv, cx, cy, 16.0f, 40.0f, 0.0f, 1.1f, c_ink, 175u);
+            fm_draw_star4(&cv, cx, cy, 14.0f, 4.0f, c_verm, 235u);
+            mp_gfx_fill_circle(&cv, cx + 31.0f, cy - 22.0f, 3.0f, c_ink, 230u);
+            mp_gfx_fill_circle(&cv, cx - 32.0f, cy + 20.0f, 2.5f, c_ink, 220u);
+        } else if (img_id == MP_FP_IMG_ASTRO_BACK_SIGN) {
+            mp_gfx_stroke_circle(&cv, cx, cy, 42.0f, 1.4f, c_ink, 220u);
+            mp_gfx_stroke_circle(&cv, cx, cy, 32.0f, 1.0f, c_ink_m, 180u);
+            for (int i = 0; i < 12; ++i) {
+                float a = (float)i * (FM_PI / 6.0f);
+                mp_gfx_line(&cv, cx + mp_cosf(a) * 32.0f, cy + mp_sinf(a) * 32.0f,
+                            cx + mp_cosf(a) * 42.0f, cy + mp_sinf(a) * 42.0f, 1.1f, c_ink, 210u);
+            }
+            fm_draw_diamond(&cv, cx, cy, 24.0f, 24.0f, 1.2f, c_ink, 195u);
+            fm_draw_star4(&cv, cx, cy, 22.0f, 5.0f, c_ink, 225u);
+            mp_gfx_fill_circle(&cv, cx, cy, 4.0f, c_verm, 240u);
+        } else {
+            /* Architectural temple arch & 12-house horizon */
+            mp_gfx_stroke_round_rect(&cv, (int)cx - 34, (int)cy - 34, 68, 76, 30, 1, c_ink, 220u);
+            mp_gfx_stroke_round_rect(&cv, (int)cx - 26, (int)cy - 26, 52, 62, 22, 1, c_ink_m, 180u);
+            mp_gfx_hline(&cv, (int)cx - 38, (int)cy + 42, 76, c_ink, 230u);
+            mp_gfx_hline(&cv, (int)cx - 34, (int)cy + 4, 68, c_ink_m, 180u);
+            for (int i = 0; i <= 6; ++i) {
+                float a = FM_PI + (float)i * (FM_PI / 6.0f);
+                mp_gfx_line(&cv, cx, cy + 4.0f,
+                            cx + mp_cosf(a) * 26.0f, cy + 4.0f + mp_sinf(a) * 26.0f,
+                            1.0f, c_ink_m, 170u);
+            }
+            mp_gfx_fill_circle(&cv, cx, cy - 10.0f, 5.5f, c_verm, 220u);
+            mp_gfx_vline(&cv, (int)cx - 12, (int)cy + 8, 28, c_ink, 190u);
+            mp_gfx_vline(&cv, (int)cx + 12, (int)cy + 8, 28, c_ink, 190u);
+        }
+    } else if (img_id >= MP_FP_IMG_ASTRO_FACE_BASE && img_id < MP_FP_IMG_ASTRO_FACE_BASE + 36) {
+        /* Pure white background for MP_BLEND_MULTIPLY; keep emblem in lower-center below glyph */
+        mp_canvas_clear(&cv, 0xFFFFu);
+        int idx = img_id - MP_FP_IMG_ASTRO_FACE_BASE;
+        int kind = idx / 12;
+        int sub = idx % 12;
+        fm_draw_astro_frame(&cv, w, h, 10, c_ink, c_verm);
+        float cx = (float)w * 0.5f;
+        float cy = (float)h * 0.5f + 16.0f;
+
+        if (kind == 0) {
+            /* 12 Celestial bodies: concentric orbits + phase/ray/ring engraving */
+            mp_gfx_stroke_circle(&cv, cx, cy, 46.0f, 1.3f, c_ink, 210u);
+            mp_gfx_stroke_circle(&cv, cx, cy, 34.0f, 1.0f, c_ink_m, 145u);
+            if (sub == 0) {
+                /* Sun: 16 alternating rays */
+                for (int i = 0; i < 16; ++i) {
+                    float a = (float)i * (FM_PI / 8.0f);
+                    float r1 = (i & 1) ? 33.0f : 44.0f;
+                    mp_gfx_line(&cv, cx + mp_cosf(a) * 18.0f, cy + mp_sinf(a) * 18.0f,
+                                cx + mp_cosf(a) * r1, cy + mp_sinf(a) * r1,
+                                (i & 1) ? 1.1f : 1.7f, (i & 1) ? c_ink : c_verm, 225u);
+                }
+                mp_gfx_fill_circle(&cv, cx, cy, 13.0f, c_verm, 220u);
+                mp_gfx_stroke_circle(&cv, cx, cy, 16.0f, 1.3f, c_ink, 230u);
+            } else if (sub == 1) {
+                /* Moon: crescent phase */
+                mp_gfx_fill_circle(&cv, cx - 2.0f, cy, 20.0f, c_ink, 225u);
+                mp_gfx_fill_circle(&cv, cx + 8.0f, cy - 3.0f, 17.0f, 0xFFFFu, 255u);
+                fm_draw_star4(&cv, cx + 18.0f, cy - 12.0f, 7.0f, 2.0f, c_verm, 220u);
+            } else if (sub == 6 || sub == 7) {
+                /* Saturn / Uranus: tilted double ring */
+                mp_gfx_fill_circle(&cv, cx, cy, 14.0f, c_ink, 210u);
+                float tilt = (sub == 6) ? -0.36f : 1.25f;
+                fm_draw_ellipse(&cv, cx, cy, 34.0f, 10.0f, tilt, 1.8f, c_verm, 225u);
+                fm_draw_ellipse(&cv, cx, cy, 27.0f, 7.5f, tilt, 1.1f, c_ink, 200u);
+            } else {
+                float tilt = -0.8f + (float)sub * 0.24f;
+                fm_draw_ellipse(&cv, cx, cy, 42.0f, 16.0f, tilt, 1.2f, c_ink_m, 190u);
+                if (sub & 1) fm_draw_ellipse(&cv, cx, cy, 42.0f, 16.0f, -tilt, 1.0f, c_ink_m, 150u);
+                mp_gfx_fill_circle(&cv, cx, cy, 10.0f + (float)(sub % 4) * 2.0f, c_ink, 215u);
+                mp_gfx_stroke_circle(&cv, cx, cy, 18.0f + (float)(sub % 3) * 3.0f, 1.1f, c_verm, 200u);
+                int moons = 2 + (sub % 4);
+                for (int m = 0; m < moons; ++m) {
+                    float a = (float)m * (2.0f * FM_PI / (float)moons) + tilt;
+                    mp_gfx_fill_circle(&cv, cx + mp_cosf(a) * 34.0f, cy + mp_sinf(a) * 34.0f,
+                                       3.2f, (m == 0) ? c_verm : c_ink, 225u);
+                }
+            }
+            /* Subtle engraved star dots */
+            for (int k = 0; k < 6; ++k) {
+                float a = (float)(k * 60 + sub * 17) * FM_DEG2RAD;
+                mp_gfx_fill_circle(&cv, cx + mp_cosf(a) * 56.0f, cy + mp_sinf(a) * 38.0f,
+                                   1.8f, c_ink_m, 175u);
+            }
+        } else if (kind == 1) {
+            /* 12 Zodiac signs: 12-tick ecliptic ring + alchemical element triangle */
+            mp_gfx_stroke_circle(&cv, cx, cy, 46.0f, 1.3f, c_ink, 215u);
+            mp_gfx_stroke_circle(&cv, cx, cy, 36.0f, 1.0f, c_ink_m, 165u);
+            for (int i = 0; i < 12; ++i) {
+                float a = -FM_PI * 0.5f + (float)i * (FM_PI / 6.0f);
+                bool hi = (i == sub);
+                mp_gfx_line(&cv, cx + mp_cosf(a) * (hi ? 31.0f : 36.0f),
+                            cy + mp_sinf(a) * (hi ? 31.0f : 36.0f),
+                            cx + mp_cosf(a) * 46.0f, cy + mp_sinf(a) * 46.0f,
+                            hi ? 2.8f : 1.1f, hi ? c_verm : c_ink, hi ? 250u : 195u);
+            }
+            float ha = -FM_PI * 0.5f + (float)sub * (FM_PI / 6.0f);
+            mp_gfx_fill_circle(&cv, cx + mp_cosf(ha) * 41.0f, cy + mp_sinf(ha) * 41.0f,
+                               3.6f, c_verm, 240u);
+            /* 0=Fire (up), 1=Earth (down+bar), 2=Air (up+bar), 3=Water (down) */
+            int elem = sub & 3;
+            bool up = (elem == 0 || elem == 2);
+            bool bar = (elem == 1 || elem == 2);
+            float r = 24.0f;
+            float y_tip = up ? (cy - r) : (cy + r);
+            float y_base = up ? (cy + r * 0.65f) : (cy - r * 0.65f);
+            float dx = r * 0.92f;
+            mp_gfx_line(&cv, cx, y_tip, cx - dx, y_base, 2.0f, c_ink, 230u);
+            mp_gfx_line(&cv, cx, y_tip, cx + dx, y_base, 2.0f, c_ink, 230u);
+            mp_gfx_line(&cv, cx - dx, y_base, cx + dx, y_base, 2.0f, c_ink, 230u);
+            if (bar) {
+                float yb = up ? (cy - 4.0f) : (cy + 4.0f);
+                mp_gfx_line(&cv, cx - dx * 0.78f, yb, cx + dx * 0.78f, yb, 1.8f, c_verm, 225u);
+            }
+            mp_gfx_fill_circle(&cv, cx, cy, 3.0f, c_verm, 220u);
+        } else {
+            /* 12 Houses: astrolabe wheel with active 30-deg sector + Roman numeral */
+            static const char *const k_roman[12] = {
+                "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"
+            };
+            mp_gfx_stroke_circle(&cv, cx, cy, 46.0f, 1.4f, c_ink, 215u);
+            mp_gfx_stroke_circle(&cv, cx, cy, 26.0f, 1.2f, c_ink_m, 185u);
+            for (int i = 0; i < 12; ++i) {
+                float a = -FM_PI * 0.5f + (float)i * (FM_PI / 6.0f);
+                mp_gfx_line(&cv, cx + mp_cosf(a) * 26.0f, cy + mp_sinf(a) * 26.0f,
+                            cx + mp_cosf(a) * 46.0f, cy + mp_sinf(a) * 46.0f,
+                            1.0f, c_ink_m, 175u);
+            }
+            float deg0 = -90.0f + (float)sub * 30.0f;
+            mp_gfx_arc(&cv, cx, cy, 36.0f, 14.0f, deg0, 30.0f, c_verm, 155u);
+            mp_gfx_arc(&cv, cx, cy, 46.0f, 2.4f, deg0, 30.0f, c_verm, 240u);
+            mp_font_draw_aligned(&cv, MP_FONT_BODY, (int)cx - 26, (int)cy - 12, 52,
+                                 MP_ALIGN_CENTER, k_roman[sub], c_ink, 240u);
+        }
+    } else {
+        return false;
+    }
+
+    *out_w = w;
+    *out_h = h;
+    return true;
+}
+
 static const uint16_t *fm_slot_get(fortune_state_t *st, fm_img_slot_t *slot,
                                    int img_id, int *out_w, int *out_h)
 {
-    if (!st || !st->pack_ok || !slot || img_id < 0) return NULL;
+    if (!st || !st->pack_ok || !slot || img_id < 0 || img_id == MP_FP_IMG_ASTRO_BG) return NULL;
     if (slot->pix && slot->img_id == img_id && slot->w > 0 && slot->h > 0) {
         if (out_w) *out_w = slot->w;
         if (out_h) *out_h = slot->h;
@@ -304,7 +677,8 @@ static const uint16_t *fm_slot_get(fortune_state_t *st, fm_img_slot_t *slot,
         if (!slot->pix) return NULL;
     }
     int w = 0, h = 0;
-    if (!mp_fp_decode_image(&st->pack, img_id, slot->pix, slot->cap, &w, &h)) {
+    if (!mp_fp_decode_image(&st->pack, img_id, slot->pix, slot->cap, &w, &h) &&
+        !fm_synth_slot(st, img_id, slot->pix, slot->cap, &w, &h)) {
         slot->img_id = -1;
         return NULL;
     }
@@ -479,6 +853,8 @@ static void fortune_exit(mp_ctx_t *ctx, void *state)
     (void)ctx;
     fortune_state_t *st = (fortune_state_t *)state;
     fm_cache_free(st);
+    mp_assets_release_fortune_pack();
+    if (st) st->pack_ok = false;
 }
 
 static bool fortune_back(mp_ctx_t *ctx, void *state)

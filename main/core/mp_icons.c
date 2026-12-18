@@ -5,11 +5,38 @@
  * matching Braun/TE studio-generated icons) + crisp system chrome icons.
  */
 #include "mp_icons.h"
+#include "mp_assets.h"
 #include "mp_theme.h"
 
 #include <stddef.h>
 
 #include "mp_icons_data.inc"
+
+static uint8_t *s_icon_rle = NULL;
+static bool s_icon_rle_failed = false;
+
+static bool icon_rle_ensure(void)
+{
+    if (s_icon_rle) return true;
+    if (s_icon_rle_failed) return false;
+    uint8_t *buf = (uint8_t *)mp_asset_alloc_psram(MP_ICON_RLE_RAW_LEN);
+    if (!buf) return false;
+    if (!mp_zlib_inflate(k_mp_icon_rle_z, sizeof(k_mp_icon_rle_z),
+                         buf, MP_ICON_RLE_RAW_LEN, MP_ICON_RLE_ADLER32)) {
+        mp_asset_free(buf);
+        s_icon_rle_failed = true;
+        return false;
+    }
+    s_icon_rle = buf;
+    return true;
+}
+
+void mp_icons_deinit(void)
+{
+    mp_asset_free(s_icon_rle);
+    s_icon_rle = NULL;
+    s_icon_rle_failed = false;
+}
 
 /* Zero-BSS, 86-byte-stack streaming 4-bit RLE icon decoder & blitter.
  * Decodes one source scanline (86 B) at a time directly into the framebuffer,
@@ -37,14 +64,19 @@ static void icon_stream_init(icon_rle_stream_t *st, int id)
 
 static void icon_stream_row(icon_rle_stream_t *st, uint8_t row[MP_ICON_SPR_W])
 {
+    const uint8_t *rle = s_icon_rle;
     int x = 0;
+    if (!rle) {
+        while (x < MP_ICON_SPR_W) row[x++] = 0u;
+        return;
+    }
     while (x < MP_ICON_SPR_W) {
         if (st->rem == 0u) {
             if (st->idx >= st->end) {
                 while (x < MP_ICON_SPR_W) row[x++] = 0u;
                 return;
             }
-            uint8_t tag = k_mp_icon_rle[st->idx++];
+            uint8_t tag = rle[st->idx++];
             if (tag & 0x80u) {
                 st->mode = 1u;
                 st->rem = (uint8_t)((tag & 0x7Fu) + 1u);
@@ -52,7 +84,7 @@ static void icon_stream_row(icon_rle_stream_t *st, uint8_t row[MP_ICON_SPR_W])
                 if (st->idx >= st->end) { while (x < MP_ICON_SPR_W) row[x++] = 0u; return; }
                 st->mode = 2u;
                 st->rem = (uint8_t)((tag & 0x3Fu) + 3u);
-                st->col = (uint8_t)(k_mp_icon_rle[st->idx++] & 0x0Fu);
+                st->col = (uint8_t)(rle[st->idx++] & 0x0Fu);
             } else {
                 uint8_t cnt = (uint8_t)((tag & 0x3Fu) + 1u);
                 uint32_t bytes = ((uint32_t)cnt + 1u) >> 1;
@@ -74,7 +106,7 @@ static void icon_stream_row(icon_rle_stream_t *st, uint8_t row[MP_ICON_SPR_W])
         } else {
             for (int k = 0; k < take; ++k) {
                 uint8_t lp = st->lit_pos++;
-                uint8_t b = k_mp_icon_rle[st->lit_base + (lp >> 1)];
+                uint8_t b = rle[st->lit_base + (lp >> 1)];
                 row[x++] = (uint8_t)((lp & 1u) ? (b & 0x0Fu) : (b >> 4));
             }
         }
@@ -129,6 +161,65 @@ static void model_icon(mp_canvas_t *c, mp_icon_id_t id, int x, int y, float s, u
         mp_gfx_fill_circle(c, cx, y+12*s, 11*s, disc, 255);
         mp_gfx_fill_circle(c, cx, y+12*s, 9.5f*s, ink, 255);
         mp_gfx_fill_circle(c, cx, y+12*s, 4*s, disc, 255);
+    }
+}
+
+static void extra_icon(mp_canvas_t *c, mp_icon_id_t id, int x, int y, float s, uint16_t disc, bool pressed)
+{
+    uint16_t ink = mp_rgb565_rgb(0x19, 0x18, 0x17);
+    uint16_t acc = pressed ? darken_pressed_565(MP_C_ORANGE) : MP_C_ORANGE;
+    if (id == MP_ICO_BADGE) {
+        /* ID badge card with orange lanyard clip, avatar dot and tiny QR corner. */
+        mp_gfx_fill_round_rect(c, (int)(x - 10*s), (int)(y - 35*s), (int)(20*s), (int)(12*s), (int)(4*s), acc);
+        mp_gfx_fill_round_rect(c, (int)(x - 27*s), (int)(y - 26*s), (int)(54*s), (int)(60*s), (int)(9*s), ink);
+        mp_gfx_fill_round_rect(c, (int)(x - 21*s), (int)(y - 16*s), (int)(42*s), (int)(44*s), (int)(5*s), disc);
+        mp_gfx_fill_round_rect(c, (int)(x - 6*s), (int)(y - 31*s), (int)(12*s), (int)(4*s), (int)(2*s), disc);
+        mp_gfx_fill_circle(c, x - 9*s, y - 4*s, 6.5f*s, acc, 255);
+        mp_gfx_fill_round_rect(c, (int)(x - 16*s), (int)(y + 4*s), (int)(14*s), (int)(6*s), (int)(3*s), acc);
+        mp_gfx_fill_round_rect(c, (int)(x + 2*s), (int)(y - 8*s), (int)(15*s), (int)(4*s), (int)(2*s), ink);
+        mp_gfx_fill_round_rect(c, (int)(x + 2*s), (int)(y), (int)(12*s), (int)(4*s), (int)(2*s), ink);
+        mp_gfx_fill_round_rect(c, (int)(x - 16*s), (int)(y + 15*s), (int)(19*s), (int)(4*s), (int)(2*s), ink);
+        mp_gfx_fill_round_rect(c, (int)(x + 7*s), (int)(y + 12*s), (int)(10*s), (int)(10*s), (int)(2*s), ink);
+        mp_gfx_fill_rect(c, (int)(x + 10*s), (int)(y + 15*s), (int)(4*s), (int)(4*s), acc);
+    } else if (id == MP_ICO_RADIO) {
+        /* Braun-style portable radio with orange antenna, speaker grille and dial. */
+        mp_gfx_line(c, x - 20*s, y - 16*s, x + 22*s, y - 34*s, 4.2f*s, acc, 255);
+        mp_gfx_fill_circle(c, x + 22*s, y - 34*s, 3.6f*s, acc, 255);
+        mp_gfx_fill_round_rect(c, (int)(x - 32*s), (int)(y - 17*s), (int)(64*s), (int)(44*s), (int)(10*s), ink);
+        mp_gfx_fill_circle(c, x - 12*s, y + 6*s, 14*s, disc, 255);
+        mp_gfx_fill_circle(c, x - 12*s, y + 6*s, 9*s, acc, 255);
+        mp_gfx_fill_circle(c, x - 12*s, y + 6*s, 3.5f*s, ink, 255);
+        mp_gfx_fill_round_rect(c, (int)(x + 7*s), (int)(y - 9*s), (int)(19*s), (int)(10*s), (int)(3*s), disc);
+        mp_gfx_fill_rect(c, (int)(x + 17*s), (int)(y - 9*s), (int)(3*s), (int)(10*s), acc);
+        mp_gfx_fill_circle(c, x + 12*s, y + 12*s, 4.5f*s, disc, 255);
+        mp_gfx_fill_circle(c, x + 23*s, y + 12*s, 4.5f*s, disc, 255);
+    } else if (id == MP_ICO_UNDERCOVER) {
+        /* Detective fedora with orange band and dark mystery sunglasses. */
+        mp_gfx_fill_round_rect(c, (int)(x - 19*s), (int)(y - 31*s), (int)(38*s), (int)(22*s), (int)(8*s), ink);
+        mp_gfx_fill_rect(c, (int)(x - 19*s), (int)(y - 15*s), (int)(38*s), (int)(6*s), acc);
+        mp_gfx_fill_round_rect(c, (int)(x - 35*s), (int)(y - 10*s), (int)(70*s), (int)(9*s), (int)(4*s), ink);
+        mp_gfx_fill_circle(c, x - 15*s, y + 14*s, 11.5f*s, ink, 255);
+        mp_gfx_fill_circle(c, x + 15*s, y + 14*s, 11.5f*s, ink, 255);
+        mp_gfx_fill_round_rect(c, (int)(x - 6*s), (int)(y + 10*s), (int)(12*s), (int)(5*s), (int)(2*s), ink);
+        mp_gfx_line(c, x - 20*s, y + 10*s, x - 11*s, y + 10*s, 2.5f*s, disc, 220);
+        mp_gfx_line(c, x + 10*s, y + 10*s, x + 19*s, y + 10*s, 2.5f*s, acc, 255);
+    } else if (id == MP_ICO_NETTEST) {
+        /* Speedometer gauge arc with orange active sweep and needle (0 deg = up). */
+        mp_gfx_arc(c, (float)x, (float)y + 4*s, 28*s, 6.5f*s, -125.f, 250.f, ink, 255);
+        mp_gfx_arc(c, (float)x, (float)y + 4*s, 28*s, 6.5f*s, -10.f, 135.f, acc, 255);
+        mp_gfx_line(c, (float)x, (float)y + 4*s, x + 17*s, y - 13*s, 5.f*s, acc, 255);
+        mp_gfx_fill_circle(c, (float)x, (float)y + 4*s, 6.5f*s, ink, 255);
+        mp_gfx_fill_circle(c, (float)x, (float)y + 4*s, 2.6f*s, disc, 255);
+        mp_gfx_fill_round_rect(c, (int)(x - 14*s), (int)(y + 21*s), (int)(28*s), (int)(5*s), (int)(2*s), ink);
+    } else if (id == MP_ICO_NETEASE) {
+        /* NetEase crimson vinyl disc with dark center label and white eighth-note. */
+        uint16_t red = pressed ? darken_pressed_565(mp_rgb565(0xDC2626u)) : mp_rgb565(0xDC2626u);
+        mp_gfx_fill_circle(c, (float)x, (float)y, 34*s, red, 255);
+        mp_gfx_arc(c, (float)x, (float)y, 26*s, 2.2f*s, -135.f, 270.f, disc, 120);
+        mp_gfx_fill_circle(c, (float)x, (float)y, 13*s, ink, 255);
+        mp_gfx_fill_circle(c, (float)x - 4*s, (float)y + 12*s, 8.5f*s, disc, 255);
+        mp_gfx_line(c, (float)x + 3*s, (float)y + 11*s, (float)x + 3*s, (float)y - 18*s, 5.f*s, disc, 255);
+        mp_gfx_line(c, (float)x + 2*s, (float)y - 17*s, (float)x + 17*s, (float)y - 11*s, 5.f*s, disc, 255);
     }
 }
 
@@ -314,6 +405,12 @@ static void draw_medallion_base(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy,
         model_icon(c, id, cx, cy, d / 118.f, disc);
         return;
     }
+    if (id >= MP_ICO_BADGE && id < MP_ICO_COUNT) {
+        extra_icon(c, id, cx, cy, d / 118.f, disc, pressed);
+        return;
+    }
+
+    if (!icon_rle_ensure()) return;
 
     uint16_t pal[16];
     for (int i = 0; i < 16; ++i) {

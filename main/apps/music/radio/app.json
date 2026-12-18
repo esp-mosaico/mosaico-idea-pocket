@@ -1,0 +1,11 @@
+{
+  "id": 39,
+  "slug": "radio",
+  "zh": "城市电台",
+  "en": "Radio",
+  "template": "control",
+  "icon": "radio",
+  "aliases": ["在线电台", "收音机", "网络广播", "广播电台", "fm radio", "internet radio"],
+  "actions": ["status", "play", "stop", "next", "prev", "category"],
+  "service": true
+}

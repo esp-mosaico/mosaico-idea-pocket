@@ -5,11 +5,11 @@
 
 * [中文版](./README_CN.md)
 
-> **Source Release & Dependency Notice**: Full ESP32-S31 firmware and host simulator builds require **ESP-Mosaico Framework v8.3.0** (`>=8.0.0 <9.0.0`, ABI v3), which is not yet publicly mirrored on `github.com/esp-mosaico`. Ready-to-install prebuilt `.irisfw` packages are available on the [Mosaico Ideas listing](https://mosaico.ai/zh-hans/software/ee65EH9et3mk). While this repository's source code is Apache-2.0, linked firmware binaries also include external components licensed under the **Espressif Modified MIT / ESPRESSIF MIT** licenses (restricted to Espressif Systems products) and **FreeType (FTL / GPLv2)**—see [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) and [`NOTICE`](./NOTICE).
+> **Source Release & Dependency Notice**: Full ESP32-S31 firmware builds require **Mosaico IDEA SDK** (`mosaico-idea-sdk`, `>=8.0.0 <9.0.0`, ABI v3). Ready-to-install prebuilt `.irisfw` packages are available on the [Mosaico Ideas listing](https://mosaico.ai/zh-hans/software/ee65EH9et3mk). While this repository's source code is Apache-2.0, linked firmware binaries also include external components licensed under the **Espressif Modified MIT / ESPRESSIF MIT** licenses (restricted to Espressif Systems products) and **FreeType (FTL / GPLv2)**—see [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) and [`NOTICE`](./NOTICE).
 
-Mosaico Pocket v1.1.1 is an all-in-one pocket instrument, desktop companion, and micro-application suite for the ESP32-S31 Mosaico device (`480x480` AMOLED touchscreen), built on **ESP-Mosaico Framework v8.3.0** (`ABI v3`, scaffold revision 5).
+Mosaico Pocket v1.1.1 is an all-in-one pocket instrument, desktop companion, and micro-application suite for the ESP32-S31 Mosaico device (`480x480` AMOLED touchscreen), built on **Mosaico IDEA SDK** (`ABI v3`, scaffold revision 5).
 
-It delivers **38 micro-applications** (**36 built-in + 2 auto-discovered component apps**: 3D Cube and 3D Sports Cars / Orbit) arranged across **6 curated desktop pages** plus a customizable **3-slot Home Dock** (XiaoZhi AI, Camera Vision, and System Settings by default), unified with a 64 KiB PSRAM active-app state arena, elapsed-time background services, a 25 Hz microphone DSP pipeline, seven XiaoZhi MCP tools, bilingual English / Simplified Chinese rendering, and a full host simulator + 15-suite ASan/UBSan test suite.
+It delivers **43 micro-applications** (**36 built-in + 7 auto-discovered component apps**: 3D Cube, 3D Sports Cars / Orbit, Badge, City Radio, Undercover, Speed Test, and NetEase Cloud Music) arranged across **7 curated desktop pages** plus a customizable **3-slot Home Dock** (XiaoZhi AI, Camera Vision, and System Settings by default), unified with a 64 KiB PSRAM active-app state arena, elapsed-time background services and streaming audio, a 25 Hz microphone DSP pipeline, seven XiaoZhi MCP tools, bilingual English / Simplified Chinese rendering, and a full host simulator + 20-suite ASan/UBSan test suite.
 
 ## Build a Pocket App
 
@@ -21,7 +21,7 @@ Swipe down from the top and tap the bell to open notifications. The most recent 
 
 ## Architecture Highlights
 
-- **Framework Contract**: ESP-Mosaico Framework `>=8.0.0 <9.0.0`, ABI v3 (`product_descriptor_get()`, `product_board_config_get()`), scaffold revision 5, ESP-GSP display/touch integration, NVS persistent configuration store.
+- **SDK Contract**: Mosaico IDEA SDK `>=8.0.0 <9.0.0`, ABI v3 (`product_descriptor_get()`, `product_board_config_get()`), scaffold revision 5, ESP-GSP display/touch integration, NVS persistent configuration store.
 - **Shell & System Overlays**:
   - **Home Screen**: Top status bar, interactive Hero card (date, active background timer/Pomodoro/stopwatch/noise, countdowns, battery/AI status), live analog dial (Mosaico Tapisserie or Orbital Regulator, selected randomly at boot and switchable by long press), and 3 pinned circular medallion dock slots.
   - **6-Page Medallion Desktop & List View**: 35 non-docked apps organized into 6 semantic pages (`118x118` anti-aliased circular medallions; `cube` and `supercar` auto-place into the 2 open slots on Page 5 by default) plus a scrollable full list mode.
@@ -32,7 +32,7 @@ Swipe down from the top and tap the bell to open notifications. The most recent 
   - Pre-baked 4-bit anti-aliased glyph bitmap tables (Archivo Extended, Inter, and Noto Sans CJK SC).
 - **Audio & DSP Engine**: 25 Hz microphone DSP (`main/core/mp_dsp.c`) providing RMS dB(A) metering, FFT spectrum analysis, and YIN pitch detection for the OCTAVE music suite, paired with real-time synthesized audio cues, metronome clicks, singing-bowl resonance, and dual-layer procedural ambient noise.
 
-## 38-App Catalog
+## 43-App Catalog
 
 ### Home Dock (Default 3 Pinned Slots)
 
@@ -40,7 +40,7 @@ Swipe down from the top and tap the bell to open notifications. The most recent 
 | --- | --- | --- | --- |
 | 1 | XiaoZhi | `xiaozhi` | AI voice assistant interface and on-demand app actions |
 | 2 | Camera | `camera` | Live camera preview, motion sentry, color picker, and AI vision capture (requires Camera expansion module) |
-| 3 | Settings | `settings` | Display brightness, volume, haptics, language, time zone (auto IP lookup + 42 manual zones with DST), watch skin, Wi-Fi status, hardware diagnostics, and reset |
+| 3 | Settings | `settings` | Display brightness, volume, haptics, language, time zone (auto IP lookup + 42 manual zones with DST), watch skin, Privacy & Lock (hide location + 4-digit PIN), Wi-Fi status, hardware diagnostics, and reset |
 
 ### Page 1: Core & Daily (6 Desktop Apps)
 
@@ -105,12 +105,17 @@ Swipe down from the top and tap the bell to open notifications. The most recent 
 | 35 | Fretboard | `fret` | Guitar and ukulele chord/scale fretboard diagram explorer |
 | 36 | Acoustic Scope | `scope` | Real-time waveform oscilloscope, FFT spectrum, and vocal range analyzer |
 
-### Auto-Discovered Component Apps (2 Additional Apps)
+### Auto-Discovered Component Apps (7 Additional Apps)
 
 | # | App | Slug | Category / Default Slot | Description |
 | --- | --- | --- | --- | --- |
 | 37 | Cube | `cube` (`id: 36`) | Arcade & Toys (default Page 5 slot 5) | Interactive 3D Rubik's Cube with scramble, swipe turns, and camera orbit |
 | 38 | Sports Cars | `supercar` (`id: 37`) | Living Desk (default Page 5 slot 6) | 3D Aero GT showroom (3 kits) transforming into the Orbit robot with bilingual greeting, voice chat, and MCP pose actions |
+| 39 | Badge | `badge` (`id: 38`) | Core & Daily (auto-placed) | Digital ID card (5 themes, 5 corner layouts), MECARD/URL QR, **ESP-NOW** nearby swap + 12-card wallet, and QR phone portal (avatar/bg crop + desktop icon sorter) |
+| 40 | City Radio | `radio` (`id: 39`) | OCTAVE Music (auto-placed) | Public MP3 radio directory via Radio Browser (8 genres + 8 preset cities), tactile horizontal tuning dial, favorites, background playback, and Control Center card |
+| 41 | Undercover | `undercover` (`id: 40`) | Arcade & Toys (auto-placed) | 3–8 player social deduction game (96 bilingual word pairs, optional Mr. White, tiebreaks) with Pass & Play, **ESP-NOW** Pocket-to-Pocket, and phone browser QR room |
+| 42 | Speed Test | `nettest` (`id: 41`) | Tools & RF (auto-placed) | 3 HTTPS reachability/RTT probes plus HTTP download/upload throughput (Cloudflare / CacheFly presets, labeled as onboard Wi-Fi co-processor) |
+| 43 | NetEase | `netease` (`id: 42`) | OCTAVE Music (auto-placed) | Wi-Fi NetEase Cloud Music (no BT): official QR sign-in (NVS session), personal playlists & public charts, Personal FM, circular album cover disc (PSRAM tjpgd), 128k MP3 background playback, and synced 3-line LRC lyrics (with LRCLIB fallback) |
 
 ## Physical Controls and Gestures
 
@@ -166,7 +171,7 @@ For example, open `calc` and pass its returned `context_id` with `app=calc`, `ac
 
 ### Verified On-Board Hardware (ESP32-S31 Mosaico Mainboard)
 
-- **Display & Touch**: 480x480 AMOLED capacitive touchscreen driven through ESP-Mosaico Framework / ESP-GSP.
+- **Display & Touch**: 480x480 AMOLED capacitive touchscreen driven through Mosaico IDEA SDK / ESP-GSP.
 - **Physical Controls**: `BOOT` and `AI` side keys with edge/click/double-click/hold detection.
 - **Motion Sensor**: BMI270 6-axis IMU (`mosaico_board_motion_snapshot`) for inclinometer, gravity toys, shake-to-snooze, and flip-to-mute.
 - **Audio & Haptics**: On-board speaker, microphone DSP input, and vibration motor (`mosaico_rt_haptic` + `bsp_motor_set_strength`).
@@ -186,19 +191,23 @@ All core UI, shell navigation, MCP tools, DSP routines, persistent store validat
 
 ### 1. Build and Run Host CTest Suite
 
+Host builds require `zlib`, `freetype`, and `opus` development libraries (e.g., `brew install freetype opus` on macOS, or `sudo apt install zlib1g-dev libfreetype-dev libopus-dev` on Debian/Ubuntu).
+
 ```sh
 cmake -S tests/sim -B build_sim
 cmake --build build_sim -j
 ctest --test-dir build_sim --output-on-failure --no-tests=error
 ```
 
-Point CMake to an external framework checkout via `-DMOSAICO_FRAMEWORK_ROOT=/path/to/esp-mosaico-framework` or the `MOSAICO_FRAMEWORK_ROOT` environment variable.
+To include SDK automation tests, pass `-DMOSAICO_IDEA_SDK_ROOT=/path/to/mosaico-idea-sdk` or set `MOSAICO_IDEA_SDK_ROOT`.
 
-The CMake build produces 15 `ASan + UBSan` CTest suites (all run strictly offline via `MP_NET_OFFLINE_TEST=1`):
-- `product_adapter` & `mosaico_pocket`: ABI v3 manifest contract, shell, MCP catalog, DSP, storage, and 38-app tests.
+The CMake build produces 20 `ASan + UBSan` CTest suites (all run strictly offline via `MP_NET_OFFLINE_TEST=1`):
+- `product_adapter` & `mosaico_pocket`: ABI v3 manifest contract, shell, MCP catalog, DSP, storage, and 43-app tests.
 - `component_cube` & `component_supercar`: 3D Rubik's Cube and Aero GT / Orbit transforming robot, voice, and MCP pose tests.
+- `component_badge`, `component_radio`, `component_undercover`, `component_nettest`, & `component_netease`: Badge/layout sorter/ESP-NOW swap & NAND wipe, Radio catalog/SSRF filter/stream audio & background controls, Undercover rules & ESP-NOW loopback, Speed Test throughput math & 4-digit PIN lock, and NetEase WEAPI/EAPI crypto, QR/LRC parsers, and background playback tests.
 - `vibe_settings`, `timezone`, `live_feeds`, `notifications`, `media_transfer`, `camera_vision`, and `photo_lfs`: Vibe settings/reset guards, timezone catalog/POSIX/JSON/world-clock, live IP-geo/Open-Meteo/FR24/`adsb.fi` parsers and offline app smoke checks, notification center, QR/BLE transfer, camera vision/motion, and NAND LittleFS photo persistence.
-- `aquarium_motion`, `garden_growth`, `bilibili_accounts`, and `care_automation`: Fish motion/growth, flower collection, Bilibili fan history/offline cache, and framework automations.
+- `aquarium_motion`, `garden_growth`, `bilibili_accounts`, `standalone_shim`, and `care_automation`: Fish motion/growth, flower collection, Bilibili fan history/offline cache, standalone ABI v3 / ISO/IEC 18004 QR host shim, and framework automations.
+- `tests/sim/test_host_e2e.py`: End-to-end host integration check (manifest/catalog generation, headless PPM render, live `sim/web_server.py` HTTP API & security guards, real QR decode, and build-patch idempotency).
 - `mp_sim_headless`: Headless 480x480 visual verification renderer.
 - `libmp_pocket_sim.{dylib,so}`: Shared library driving the interactive browser simulator.
 
@@ -206,7 +215,7 @@ The CMake build produces 15 `ASan + UBSan` CTest suites (all run strictly offlin
 
 After building `build_sim`, launch the local browser simulator (requires Python 3 and Pillow):
 
-For Chinese names, the simulator loads the shared font from `build_esp32s31`. Set `MOSAICO_SYSTEM_FONT` to use a different .gspb file.
+For Chinese text, set `MOSAICO_SYSTEM_FONT` to override with a `.otf`, `.ttf`, `.ttc`, or `.gspb` font file (otherwise a system CJK font is auto-detected).
 
 ```sh
 python3 sim/web_server.py 8765
@@ -219,28 +228,28 @@ Open `http://127.0.0.1:8765` in a browser to interact with the 480x480 touchscre
 ### Prerequisites
 
 - **ESP-IDF 6.2** (target `esp32s31`; development builds tested with `v6.1-dev-8142-g188e3e55bb2`)
-- **ESP-Mosaico Framework 8.3.0** (`>=8.0.0 <9.0.0`, ABI v3, scaffold revision 5) with its `esp-mosaico-utils` submodule initialized. Source the ESP-IDF environment and point `MOSAICO_FRAMEWORK_ROOT` to your local framework checkout (or place it at `third_party/esp-mosaico-framework`).
+- **Mosaico IDEA SDK** (`mosaico-idea-sdk`, `>=8.0.0 <9.0.0`, ABI v3, scaffold revision 5) with its `esp-mosaico-utils` submodule initialized. Source the ESP-IDF environment and point `MOSAICO_IDEA_SDK_ROOT` to your local SDK checkout (or place it at `third_party/mosaico-idea-sdk`).
 
-Pocket applies its runtime, display, camera, and voice patches only to build-private copies under the build directory; shared ESP-IDF and framework source files remain unchanged.
+Pocket applies its runtime, display, camera, and voice patches only to build-private copies under the build directory; shared ESP-IDF and SDK source files remain unchanged.
 
 ### Local build and validation
 
 ```sh
-export MOSAICO_FRAMEWORK_ROOT="/path/to/esp-mosaico-framework"
+export MOSAICO_IDEA_SDK_ROOT="/path/to/mosaico-idea-sdk"
 idf.py -B build_esp32s31 -DIDF_TARGET=esp32s31 \
-  -DMOSAICO_FRAMEWORK_ROOT="$MOSAICO_FRAMEWORK_ROOT" \
-  -DMOSAICO_DEVELOPMENT_EXTERNAL_FRAMEWORK=ON build system-update-bundle
-python3 "$MOSAICO_FRAMEWORK_ROOT/tools/verify_sdkconfig.py" \
+  -DMOSAICO_IDEA_SDK_ROOT="$MOSAICO_IDEA_SDK_ROOT" \
+  -DMOSAICO_DEVELOPMENT_EXTERNAL_SDK=ON build system-update-bundle
+python3 "$MOSAICO_IDEA_SDK_ROOT/tools/verify_sdkconfig.py" \
   --allow-product-nimble build_esp32s31/config/sdkconfig.h
-python3 "$MOSAICO_FRAMEWORK_ROOT/tools/check_product_budget.py" \
+python3 "$MOSAICO_IDEA_SDK_ROOT/tools/check_product_budget.py" \
   --manifest product.json \
   --app-bin build_esp32s31/mosaico_mosaico_pocket.bin \
   --map build_esp32s31/mosaico_mosaico_pocket.map \
   --asset-bin build_esp32s31/mmap_build/mosaico-product-assets/product_assets/product_assets.bin
-python3 "$MOSAICO_FRAMEWORK_ROOT/tools/verify_product_version_metadata.py" .
+python3 "$MOSAICO_IDEA_SDK_ROOT/tools/verify_product_version_metadata.py" .
 ```
 
-Or run the all-in-one wrapper `python3 tools/pocket.py check` (runs all 15 host tests, incremental ESP32-S31 build, sdkconfig/budget gates, and release bundle validation without touching USB). Add `--release-gate` to `verify_product_version_metadata.py` on a committed revision. A public release also requires `verify_product_baseline.py` and `test_product_firmware_release.sh` with a pinned framework.
+Or run the all-in-one wrapper `python3 tools/pocket.py check` (runs all 20 host tests, incremental ESP32-S31 build, sdkconfig/budget gates, and release bundle validation without touching USB). Add `--release-gate` to `verify_product_version_metadata.py` on a committed revision. A public release also requires `verify_product_baseline.py` and `test_product_firmware_release.sh` with a pinned framework.
 
 ### Retained Recovery updates
 
@@ -261,10 +270,12 @@ Declared in [`product.json`](./product.json) (16 MiB Flash `mosaico-retained-tes
 
 | Resource | Estimate | Hard Budget |
 | --- | ---: | ---: |
-| Firmware Flash (`ota_0`) | 7,310,000 B (6.97 MiB) | 7,340,032 B (7.00 MiB) |
-| Static Internal RAM | 270,000 B (263.7 KiB) | 294,912 B (288.0 KiB) |
+| Firmware Flash (`ota_0`) | 6,150,000 B (5.87 MiB) | 11,206,656 B (10.69 MiB) |
+| Static Internal RAM | 272,000 B (265.6 KiB) | 294,912 B (288.0 KiB) |
 | PSRAM Working Footprint | 7,500,000 B (7.15 MiB) | 8,388,608 B (8.00 MiB) |
-| Product Asset Partition | 2,250,000 B (2.15 MiB) | 2,621,440 B (2.50 MiB) |
+| Product Asset Partition | 790,000 B (771.5 KiB) | 1,572,864 B (1.50 MiB) |
+
+The `font` partition (`0xd20000`, `1,441,792 B` / `1.375 MiB`) stores the subsetted `Noto Sans CJK SC Medium` OTF (SIL OFL 1.1; `1,277,816 B`, 6,446 glyphs covering 6,457 of the 6,653 conversation codepoints alongside a tiny embedded `GSPZ` fallback for the remaining 194 symbols and ASCII), and `product_assets` (`0xe80000`, `1,572,864 B` / `1.50 MiB`) stores compressed `MPFZ` fortune, Opus `ORV3` voice, and `VIC3` icon packs.
 
 ## Asset Regeneration Tools
 
@@ -296,6 +307,10 @@ When connected to Wi-Fi, specific features contact external services directly (n
 | Markets | `qt.gtimg.cn`, `web.ifzq.gtimg.cn`, `smartbox.gtimg.cn` (HTTPS) | Public quote, intraday chart, and symbol/name search feeds (Tencent). |
 | Camera AI Vision | Request-scoped XiaoZhi `explain_url` (HTTPS) | Sends a single JPEG frame only on explicit user/tool request; blocks `localhost`, `*.local`, literal IPv6, and private/loopback/link-local literal IPv4 addresses. |
 | Photo Vault Transfer | Local Wi-Fi HTTP (`:8088`), temporary WPA2-PSK AP hotspot, or BLE 5.0 GATT | **Local only** (no cloud relay). Must be started on-device; remote MCP auto-start is disabled. **BLE GATT transfer is currently unauthenticated and unencrypted**—see [`SECURITY.md`](./SECURITY.md). |
+| City Radio | `de1` / `fi1` / `at1.api.radio-browser.info` (HTTPS) + user-selected public MP3 streams | Fetches `codec=MP3` listings only and blocks private/loopback/IPv6/`.local` hosts (including after redirects). Respects **Settings → Privacy & Lock → Hide Location**. |
+| NetEase Cloud Music | `music.163.com`, `interfacepc.music.163.com`, `*.126.net`, and fallback `lrclib.net` (HTTPS) | Direct Wi-Fi playback only (no BT); contacted only on explicit QR login or playback. Session cookies stay in local NVS and are never exposed over MCP; falls back to `lrclib.net` when NetEase lacks synced lyrics. |
+| Speed Test | `speed.cloudflare.com`, `cachefly.cachefly.net`, `connectivitycheck.platform.hicloud.com`, `api.open-meteo.com`, `de1.api.radio-browser.info` | Runs only on explicit user tap. Cloudflare runs download + upload (≤512 KiB); CacheFly runs download only. |
+| Badge / Undercover | **ESP-NOW** (Pocket ↔ Pocket broadcast, 6 Mbps) + reused local HTTP portal (`:8088` / hotspot) | **Local only** (no private server). Multi-Pocket play/swap uses ESP-NOW (follows STA channel when associated; offline default CH 6); phone browser editing, desktop sorting, and room join use local HTTP + QR. |
 
 - **Sensor & RF Scope**: **Signal Radar** reads real Wi-Fi scan records (SSID, BSSID, RSSI, channel, security) via a build-private tap on the framework scan handler (`tools/build_patches/patch_wifi_scan_tap.py`), and performs real on-demand BLE Observer scanning (`ble_gap_disc`, bounded 60 ms / 100 ms duty cycle, sharing the NimBLE host on Core 0 and pausing automatically during an active GATT transfer). Because the single-antenna hardware cannot measure RF angle of arrival (AoA), blips use a deterministic hashed bearing and log-distance RSSI estimate (labeled `EST`). The Spectrum tab displays Wi-Fi channels 1–13 only because BLE advertising hops across channels 37/38/39 without exposing per-packet RF channel metadata. **Environment Meters**, **Acoustic Scope**, and **Tuner** render real microphone DSP data only and display idle/zero states when silent.
 - **Third-Party Free-Tier Services**: The public IP geolocation, Open-Meteo, Flightradar24, `adsb.fi`, Bilibili, and market endpoints above are operated by independent third parties and may impose rate limits or non-commercial free-tier terms (see [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md)).

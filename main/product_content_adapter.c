@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Mosaico Pocket ABI v3 product adapter for esp-mosaico-framework v8.3.0.
+ * Mosaico Pocket ABI v3 product adapter for mosaico-idea-sdk v8.8.0.
  *
  * All large buffers (480x480 RGB565 surface, 64 KiB active-app arena, and
  * mp_shell_t) are allocated from PSRAM so static internal SRAM stays minimal.
@@ -21,7 +21,6 @@
 #include "mp_hw_bridge.h"
 #include "mp_mcp_tools.h"
 #include "mp_camera_vision.h"
-#include "mp_rt_ext.h"
 #include "mp_shell.h"
 #include "mp_theme.h"
 #include "mp_tz.h"
@@ -31,10 +30,12 @@
 #include <stdatomic.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_mcp_engine.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
+extern esp_err_t mp_vibe_prepare_reset(void);
 #endif
 
 #ifdef MOSAICO_PRODUCT_SCENE
@@ -108,18 +109,23 @@ static pocket_adapter_t s_prod;
 
 #ifdef ESP_PLATFORM
 /* Invoked from the board runtime tick, serialized with product events. */
-void mp_scheduler_delivered(uint32_t id, const char *text)
+static void cb_scheduler_delivered(uint32_t id, const char *text, void *ctx)
 {
+    (void)ctx;
     if (s_prod.started && s_prod.shell) mp_notify_delivered(&s_prod.shell->ctx, id, text);
 }
-#endif
 
-#ifdef ESP_PLATFORM
-/* Called by the build-local MCP encoder. Never log tool arguments or replies. */
-void mosaico_pocket_report_mcp_page(unsigned bytes, int count, int next)
+/* Called by the MCP encoder. Never log tool arguments or replies. */
+static void cb_report_mcp_page(unsigned bytes, int count, bool next)
 {
     ESP_LOGI("mp_mcp", "tools/list bytes=%u tools=%d next=%d vision_session=%d",
-             bytes, count, next, mp_vision_session() != 0);
+             bytes, count, next ? 1 : 0, mp_vision_session() != 0);
+}
+
+static esp_err_t cb_vibe_prepare_reset(void *ctx)
+{
+    (void)ctx;
+    return mp_vibe_prepare_reset();
 }
 #endif
 static mosaico_mode_t s_modes[MOSAICO_SPEC_MAX_MODES];
@@ -162,7 +168,7 @@ static bool camera_blocking_overlay(void)
 
 static bool system_overlay_active(void)
 {
-    return camera_blocking_overlay() || mosaico_pocket_rt_voice_overlay_active();
+    return camera_blocking_overlay() || mosaico_rt_voice_overlay_active();
 }
 
 /* Platform callbacks wired from mp_shell -> mosaico_runtime / hw bridge */
@@ -203,7 +209,7 @@ static void cb_set_idle_sleep(mp_ctx_t *ctx, uint8_t option)
 {
     (void)ctx;
     if (option == MP_SLEEP_2_MIN) {
-        (void)mosaico_pocket_rt_set_two_minutes();
+        (void)mosaico_rt_set_idle_sleep_minutes(2u);
     } else if (option < (uint8_t)MOSAICO_IDLE_SLEEP_OPTION_COUNT) {
         (void)mosaico_rt_set_idle_sleep_option((mosaico_idle_sleep_option_t)option);
     }
@@ -240,7 +246,7 @@ static void cb_open_voice_activation(mp_ctx_t *ctx)
     /* Release the shell's input grab before entering a framework-owned page. */
     s_prod.defer_modal_sync = true;
     mosaico_rt_set_product_modal(false);
-    if (!mosaico_pocket_rt_open_voice_activation() && s_prod.shell) {
+    if (!mosaico_rt_setup_open(MOSAICO_SETUP_XIAOZHI) && s_prod.shell) {
         bool en = (ctx && ctx->lang_en);
         mp_shell_toast(s_prod.shell, en ? "Binding unavailable" : "暂无法打开绑定页");
     }
@@ -249,13 +255,13 @@ static void cb_open_voice_activation(mp_ctx_t *ctx)
 static void cb_set_language(mp_ctx_t *ctx, bool lang_en)
 {
     (void)ctx;
-    mosaico_pocket_rt_set_language(lang_en);
+    mosaico_rt_set_language(lang_en);
 }
 
 static void cb_factory_reset(mp_ctx_t *ctx)
 {
     (void)ctx;
-    mosaico_pocket_rt_factory_reset();
+    mosaico_rt_factory_reset();
 }
 
 static bool cb_trigger_xiaozhi(mp_ctx_t *ctx, const char *prompt)
@@ -279,7 +285,7 @@ static bool cb_trigger_xiaozhi(mp_ctx_t *ctx, const char *prompt)
         esp_err_t err = mosaico_board_voice_prompt(prompt);
         if (err == ESP_ERR_INVALID_STATE && s_prod.shell && s_prod.shell->sensors.xiaozhi_ready) {
             /* Clear any lingering passive follow-up window and retry once immediately */
-            (void)mosaico_pocket_rt_cancel_voice();
+            (void)mosaico_rt_voice_cancel();
             err = mosaico_board_voice_prompt(prompt);
         }
         ok = (err == ESP_OK);
@@ -288,11 +294,11 @@ static bool cb_trigger_xiaozhi(mp_ctx_t *ctx, const char *prompt)
             mp_shell_close_settings(s_prod.shell);
             mp_shell_set_cc(s_prod.shell, false);
         }
-        ok = mosaico_pocket_rt_start_voice_handsfree();
+        ok = mosaico_rt_voice_start_handsfree();
     }
 #else
     (void)prompt;
-    ok = mosaico_pocket_rt_start_voice_handsfree();
+    ok = mosaico_rt_voice_start_handsfree();
 #endif
     if (ok && prompt && prompt[0]) mp_shell_prompt_accepted(s_prod.shell);
     if (!ok && s_prod.shell) {
@@ -895,7 +901,12 @@ static void product_start(void *context)
     /* Zero double-click wait on both AI and BOOT keys -> instant 0 ms click response */
     mosaico_key_detector_init(&p->ai_key, 0u, 0u);
     mosaico_key_detector_init(&p->boot_key, 0u, 0u);
-    p->shell->interrupt_voice = mosaico_pocket_rt_cancel_voice;
+    p->shell->interrupt_voice = mosaico_rt_voice_cancel;
+#ifdef ESP_PLATFORM
+    mosaico_rt_scheduler_set_delivery_cb(cb_scheduler_delivered, NULL);
+    esp_mcp_set_page_metrics_cb(cb_report_mcp_page);
+    mosaico_board_set_factory_reset_prepare_cb(cb_vibe_prepare_reset, NULL);
+#endif
     p->ai_end_on_release = false;
     p->now_ms = mosaico_rt_now_ms();
     p->last_sensor_ms = 0u;
@@ -957,6 +968,12 @@ static void product_stop(void *context)
 {
     pocket_adapter_t *p = (pocket_adapter_t *)context;
     p->started = false;
+#ifdef ESP_PLATFORM
+    mosaico_rt_scheduler_set_delivery_cb(NULL, NULL);
+    esp_mcp_set_page_metrics_cb(NULL);
+    mosaico_board_set_factory_reset_prepare_cb(NULL, NULL);
+    mosaico_board_wifi_scan_tap_set(NULL, NULL);
+#endif
     mp_hw_set_camera_wanted(false);
 #ifdef MOSAICO_PRODUCT_SCENE
     if (p->pinch_bound) {

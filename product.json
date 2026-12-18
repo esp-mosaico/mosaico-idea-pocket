@@ -35,7 +35,6 @@
   "build": {
     "common_sources": [
       "main/product_board_config.c",
-      "main/core/mp_gfx.c",
       "main/core/scene3d/mesh.c",
       "main/core/scene3d/car_lighting.c",
       "main/core/scene3d/scene.c",
@@ -55,9 +54,6 @@
       "main/core/mp_bfans.c",
       "main/core/mp_care_rules.c",
       "main/core/mp_layout.c",
-      "main/core/mp_dsp.c",
-      "main/core/mp_jpeg_enc.c",
-      "main/core/mp_audio.c",
       "main/core/mp_registry.c",
       "main/hw/mp_storage_nand.c",
       "main/hw/mp_photo_save.c",
@@ -69,6 +65,12 @@
       "main/hw/mp_tz_net.c",
       "main/hw/mp_weather_net.c",
       "main/hw/mp_radar_net.c",
+      "main/hw/mp_espnow.c",
+      "main/hw/mp_radio_net.c",
+      "main/hw/mp_nettest.c",
+      "main/hw/mp_netease_crypto.c",
+      "main/hw/mp_netease_parse.c",
+      "main/hw/mp_netease_net.c",
       "main/mcp/mp_mcp_tools.c",
       "main/mcp/mp_camera_vision.c",
       "main/mcp/mp_stock_query.c",
@@ -78,11 +80,9 @@
       "main/shell/mp_desktop.c",
       "main/shell/mp_control_center.c",
       "main/shell/mp_voice_overlay.c",
-      "main/apps/core/mp_lunar.c",
       "main/apps/music/mp_music_theory.c"
     ],
     "firmware_sources": [
-      "main/hw/mp_nand_device.c",
       "main/hw/mp_subboards_esp.c"
     ],
     "simulator_sources": [
@@ -116,18 +116,21 @@
       "esp_mm",
       "esp_netif",
       "esp_timer",
+      "esp_wifi",
       "espcoredump",
       "lwip",
       "espressif__cjson",
       "espressif__esp_xiaozhi",
       "espressif__mcp-c-sdk",
-      "espressif__spi_nand_flash",
       "heap",
-      "joltwallet__littlefs",
       "mbedtls",
+      "mosaico_calendar",
+      "mosaico_dsp",
       "mosaico_module_camera",
       "mosaico_module_mgr",
+      "mosaico_nand_storage",
       "mosaico_qr",
+      "mosaico_tz",
       "mp_vision_cam"
     ]
   },
@@ -175,16 +178,16 @@
   },
   "resources": {
     "budgets": {
-      "firmware_flash_bytes": 7340032,
+      "firmware_flash_bytes": 11206656,
       "internal_ram_bytes": 294912,
       "psram_bytes": 8388608,
-      "asset_flash_bytes": 2621440
+      "asset_flash_bytes": 1572864
     },
     "estimates": {
-      "firmware_flash_bytes": 7310000,
-      "internal_ram_bytes": 270000,
+      "firmware_flash_bytes": 6150000,
+      "internal_ram_bytes": 272000,
       "psram_bytes": 7500000,
-      "asset_flash_bytes": 2250000
+      "asset_flash_bytes": 790000
     }
   },
   "ui": {

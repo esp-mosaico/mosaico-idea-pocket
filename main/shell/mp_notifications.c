@@ -193,6 +193,7 @@ static void render_list(mp_shell_t *sh, mp_canvas_t *fb, bool en)
         const mp_notice_t *item = &n->entries[i];
         const mp_app_desc_t *app = mp_app_get(item->app);
         mp_gfx_fill_round_rect(fb, 20, y, 440, 98, MP_RADIUS_CARD_L, MP_C_CARD);
+        mp_gfx_stroke_round_rect(fb, 20, y, 440, 98, MP_RADIUS_CARD_L, 1, MP_C_GRAY5, MP_BORDER_CARD_A);
         if (app) mp_icon_draw_medallion(fb, app->icon, 59, y+49, 48, false);
         else mp_vibe_icon(fb, MP_VI_LOW, 58, y + 48);
         if (item->unread) mp_gfx_fill_circle(fb, 78, y+26, 6, MP_C_ORANGE, 255);
@@ -222,7 +223,8 @@ void mp_notifications_render(mp_shell_t *sh, mp_canvas_t *fb)
             sh->notices.clear ? (en ? "Scheduled reminders stay active." : "已设定的闹钟和提醒会继续运行") : sh->notices.detail;
         mp_gfx_fill_rect_a(fb, 0, 0, 480, 480, MP_C_BG, 185);
         mp_gfx_fill_round_rect(fb, 20, 96, 440, 304, MP_RADIUS_PAGE, MP_C_CARD);
-        mp_ui_label(fb, (mp_box_t){40,116,400,64}, MP_TYPE_TITLE, MP_ALIGN_CENTER, title, low ? MP_C_STOP : MP_C_TEXT);
+        mp_gfx_stroke_round_rect(fb, 20, 96, 440, 304, MP_RADIUS_PAGE, 1, MP_C_GRAY5, MP_BORDER_FLOAT_A);
+        mp_ui_label(fb, (mp_box_t){40,116,400,64}, MP_TYPE_TITLE, MP_ALIGN_CENTER, title, low ? MP_C_DANGER_TEXT : MP_C_TEXT);
         mp_font_draw_wrapped(fb, MP_TYPE_LABEL, 52, 184, 376, 2, detail, MP_C_TEXT_TER, 255);
         if (low) mp_ui_action(fb, ok, en ? "OK" : "知道了", MP_ACTION_PRIMARY, false);
         else {
@@ -235,6 +237,7 @@ void mp_notifications_render(mp_shell_t *sh, mp_canvas_t *fb)
         if (i < 0) return;
         const mp_notice_t *item = &sh->bg.notifications.entries[i];
         mp_gfx_fill_round_rect(fb, 20, 64, 440, 88, MP_RADIUS_CARD_L, MP_C_HERO);
+        mp_gfx_stroke_round_rect(fb, 20, 64, 440, 88, MP_RADIUS_CARD_L, 1, MP_C_GRAY5, MP_BORDER_FLOAT_A);
         if (item->app == MP_APP_NONE) mp_vibe_icon(fb, MP_VI_LOW, 60, 108);
         else mp_icon_draw_medallion(fb, mp_app_get(item->app)->icon, 60, 108, 48, false);
         mp_ui_label(fb, (mp_box_t){100,74,336,36}, MP_TYPE_LABEL, MP_ALIGN_LEFT, item->title, MP_C_TEXT);

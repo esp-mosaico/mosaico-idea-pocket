@@ -193,7 +193,7 @@ typedef struct mp_store {
     /* Daily rollover marker (YYYYMMDD) for habits/water/workout */
     uint32_t last_ymd;
 
-    /* System Settings sync (aligned with esp-mosaico-framework & Vibe Mode) */
+    /* System Settings sync (aligned with mosaico-idea-sdk & Vibe Mode) */
     uint8_t ui_sounds_on;       /* 0/1: system UI audio cues */
     uint8_t idle_sleep_opt;     /* 0=Never, 1=1m, 2=5m, 3=10m, 4=15m, 5=30m, 6=2m */
 
@@ -215,6 +215,47 @@ typedef struct mp_store {
     mp_reminder_t reminders[MP_REMINDER_SLOTS];
     uint8_t app_data[MP_APP_LIMIT][MP_APP_DATA_BYTES];
 } mp_store_t;
+
+/* Settings owns byte 0 (eco_on), bytes 1..5 (timezone, mp_tz.h), and bytes 6..15 (privacy).
+ * Privacy layout: byte 6 = flags (bit0 pin_on, bit1 hide_loc, bit2 lock_on_boot),
+ * bytes 7..10 = salt, bytes 11..14 = salted PIN hash, byte 15 = reserved. */
+#define MP_PRIV_FLAG_PIN_ON       (1u << 0)
+#define MP_PRIV_FLAG_HIDE_LOC     (1u << 1)
+#define MP_PRIV_FLAG_LOCK_ON_BOOT (1u << 2)
+
+static inline bool mp_privacy_pin_on(const mp_store_t *s)
+{
+    return s && (s->app_data[MP_APP_SETTINGS][6] & MP_PRIV_FLAG_PIN_ON) != 0u;
+}
+
+static inline bool mp_privacy_hide_location(const mp_store_t *s)
+{
+    return s && (s->app_data[MP_APP_SETTINGS][6] & MP_PRIV_FLAG_HIDE_LOC) != 0u;
+}
+
+static inline bool mp_privacy_lock_on_boot(const mp_store_t *s)
+{
+    return s && (s->app_data[MP_APP_SETTINGS][6] & (MP_PRIV_FLAG_PIN_ON | MP_PRIV_FLAG_LOCK_ON_BOOT)) ==
+                    (MP_PRIV_FLAG_PIN_ON | MP_PRIV_FLAG_LOCK_ON_BOOT);
+}
+
+static inline void mp_privacy_set_hide_location(mp_store_t *s, bool on)
+{
+    if (!s) return;
+    if (on) s->app_data[MP_APP_SETTINGS][6] |= MP_PRIV_FLAG_HIDE_LOC;
+    else s->app_data[MP_APP_SETTINGS][6] &= (uint8_t)~MP_PRIV_FLAG_HIDE_LOC;
+}
+
+static inline void mp_privacy_set_lock_on_boot(mp_store_t *s, bool on)
+{
+    if (!s) return;
+    if (on) s->app_data[MP_APP_SETTINGS][6] |= MP_PRIV_FLAG_LOCK_ON_BOOT;
+    else s->app_data[MP_APP_SETTINGS][6] &= (uint8_t)~MP_PRIV_FLAG_LOCK_ON_BOOT;
+}
+
+void mp_privacy_set_pin(mp_store_t *s, const char pin[4], uint32_t salt);
+void mp_privacy_clear_pin(mp_store_t *s);
+bool mp_privacy_verify_pin(const mp_store_t *s, const char pin[4]);
 
 /* Settings owns byte 0 (eco_on) and bytes 1..5 (timezone, see mp_tz.h) of V4 app preferences. */
 static inline bool mp_eco_on(const mp_store_t *s)

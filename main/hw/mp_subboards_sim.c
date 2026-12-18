@@ -8,11 +8,13 @@
 #include "mp_hw_bridge.h"
 #include "mp_audio.h"
 #include "mp_font.h"
-#include "mp_rt_ext.h"
+#include "mp_icons.h"
+#include "mosaico_runtime.h"
 #include "mp_storage_nand.h"
 #include "mp_theme.h"
 #include "mp_transfer_ble.h"
 #include "mp_transfer_http.h"
+#include "mp_espnow.h"
 #include "mp_transfer_media.h"
 #include "mp_tz.h"
 #include "mp_tz_net.h"
@@ -59,26 +61,56 @@ uint8_t mp_sim_camera_get_scene(void)
 
 #ifdef MP_SIM_SYSTEM_FONT
 /* The firmware shares most CJK glyphs, including creator names, with the
- * system font partition. The renderer keeps pointers into the supplied bytes. */
+ * system font partition (OTF + tiny GFB1 fallback). The renderer keeps
+ * pointers into the supplied bytes. */
 static void *s_system_font;
+static void *s_system_font_fb;
 
-static void attach_system_font(void)
+static void *read_font_file(const char *path, size_t *out_size)
 {
-    if (s_system_font) return;
-    const char *path = getenv("MOSAICO_SYSTEM_FONT");
-    FILE *file = fopen(path && path[0] ? path : MP_SIM_SYSTEM_FONT, "rb");
-    if (!file) return;
+    if (!path || !path[0]) return NULL;
+    FILE *file = fopen(path, "rb");
+    if (!file) return NULL;
+    void *bytes = NULL;
     long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-    if (size > 0 && fseek(file, 0, SEEK_SET) == 0) {
-        void *bytes = malloc((size_t)size);
-        if (bytes && fread(bytes, 1, (size_t)size, file) == (size_t)size &&
-            mp_font_attach_gfb_bundle(bytes, (size_t)size)) {
-            s_system_font = bytes;
-        } else {
+    if (size > 0 && size < 64 * 1024 * 1024 && fseek(file, 0, SEEK_SET) == 0) {
+        bytes = malloc((size_t)size);
+        if (!bytes || fread(bytes, 1, (size_t)size, file) != (size_t)size) {
             free(bytes);
+            bytes = NULL;
+        } else if (out_size) {
+            *out_size = (size_t)size;
         }
     }
     fclose(file);
+    return bytes;
+}
+
+static bool attach_font_blob(const void *bytes, size_t size)
+{
+    if (size >= 4u && (!memcmp(bytes, "GSPB", 4) || !memcmp(bytes, "GFB1", 4))) {
+        return mp_font_attach_gfb_bundle(bytes, size);
+    }
+    return mp_font_attach_ttf(bytes, size);
+}
+
+static void attach_system_font(void)
+{
+    if (!s_system_font) {
+        const char *path = getenv("MOSAICO_SYSTEM_FONT");
+        size_t size = 0u;
+        void *bytes = read_font_file(path && path[0] ? path : MP_SIM_SYSTEM_FONT, &size);
+        if (bytes && attach_font_blob(bytes, size)) s_system_font = bytes;
+        else free(bytes);
+    }
+#ifdef MP_SIM_SYSTEM_FONT_FALLBACK
+    if (!s_system_font_fb) {
+        size_t size = 0u;
+        void *bytes = read_font_file(MP_SIM_SYSTEM_FONT_FALLBACK, &size);
+        if (bytes && mp_font_attach_gfb_bundle(bytes, size)) s_system_font_fb = bytes;
+        else free(bytes);
+    }
+#endif
 }
 #endif
 
@@ -132,17 +164,21 @@ void mp_hw_init(mp_shell_t *sh)
 
 void mp_hw_deinit(void)
 {
+    mp_icons_deinit();
 #ifdef MP_SIM_SYSTEM_FONT
-    if (s_system_font) {
-        mp_font_attach_gfb_bundle(NULL, 0);
+    if (s_system_font || s_system_font_fb) {
+        mp_font_deinit();
         free(s_system_font);
+        free(s_system_font_fb);
         s_system_font = NULL;
+        s_system_font_fb = NULL;
     }
 #endif
     mp_tz_net_wait_idle(200u);
     mp_weather_net_stop();
     mp_radar_net_stop();
     mp_transfer_http_stop();
+    mp_espnow_stop_all();
     mp_ble_scan_stop();
     mp_transfer_ble_stop();
     mp_storage_deinit();
@@ -208,13 +244,15 @@ void mp_hw_set_camera_wanted(bool want)
     (void)want;
 }
 
-bool mosaico_pocket_rt_open_voice_activation(void) { return true; }
-bool mosaico_pocket_rt_start_voice_handsfree(void) { return true; }
-bool mosaico_pocket_rt_voice_overlay_active(void) { return false; }
-bool mosaico_pocket_rt_cancel_voice(void) { return true; }
-void mosaico_pocket_rt_set_language(bool lang_en) { (void)lang_en; }
-void mosaico_pocket_rt_factory_reset(void) {}
-bool mosaico_pocket_rt_set_two_minutes(void) { return true; }
+bool mosaico_rt_setup_open(mosaico_setup_page_t page) { (void)page; return true; }
+bool mosaico_rt_voice_start_handsfree(void) { return true; }
+bool mosaico_rt_voice_overlay_active(void) { return false; }
+bool mosaico_rt_voice_cancel(void) { return true; }
+void mosaico_rt_set_language(bool lang_en) { (void)lang_en; }
+void mosaico_rt_factory_reset(void) {}
+bool mosaico_rt_set_idle_sleep_minutes(uint8_t minutes) { (void)minutes; return true; }
+bool mosaico_rt_external_power(bool *external) { if (external) *external = false; return false; }
+void mosaico_rt_scheduler_set_delivery_cb(mosaico_scheduler_delivery_fn cb, void *ctx) { (void)cb; (void)ctx; }
 
 void mp_hw_haptic(mp_ctx_t *ctx, mp_haptic_t pat) { (void)ctx; (void)pat; }
 void mp_hw_haptic_pwm(mp_ctx_t *ctx, uint8_t strength_pct) { (void)ctx; (void)strength_pct; }
@@ -653,7 +691,7 @@ bool mp_hw_echo_save(mp_audio_t *a, int slot)
 {
     if (!a || slot < 0 || slot >= MP_ECHO_SLOTS) return false;
     if (!mp_storage_is_mounted()) return true;
-    uint32_t max_n = (a->echo_cap_samples > 0u) ? a->echo_cap_samples : (MP_AUDIO_RATE * 10u);
+    uint32_t max_n = (a->rec_cap_samples > 0u) ? a->rec_cap_samples : (MP_AUDIO_RATE * 10u);
     int16_t *tmp = (int16_t *)calloc(max_n, sizeof(int16_t));
     if (!tmp) return false;
     uint32_t n = mp_audio_echo_copy_pcm(a, slot, tmp, max_n);
@@ -665,9 +703,9 @@ bool mp_hw_echo_save(mp_audio_t *a, int slot)
 bool mp_hw_echo_ensure_loaded(mp_audio_t *a, int slot)
 {
     if (!a || slot < 0 || slot >= MP_ECHO_SLOTS) return false;
-    if (a->echo_buf[slot] != NULL && a->echo_len[slot] > 0u) return true;
+    if (mp_audio_echo_samples(a, slot) > 0u) return true;
     if (!mp_storage_is_mounted()) return false;
-    uint32_t max_n = (a->echo_cap_samples > 0u) ? a->echo_cap_samples : (MP_AUDIO_RATE * 10u);
+    uint32_t max_n = (a->rec_cap_samples > 0u) ? a->rec_cap_samples : (MP_AUDIO_RATE * 10u);
     int16_t *tmp = (int16_t *)calloc(max_n, sizeof(int16_t));
     if (!tmp) return false;
     uint32_t n = 0u;

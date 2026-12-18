@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Mosaico Pocket · 个人工牌</title>
+<style>
+:root{--bg:#0b0b0e;--card:#18181c;--line:#2b2b32;--txt:#fcfcff;--sub:#9a9aa6;--acc:#ff4c01}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.45 system-ui,-apple-system,sans-serif;padding:14px}
+h1{margin:0 0 10px;font-size:19px}h2{margin:14px 0 8px;font-size:14px;color:var(--sub);text-transform:uppercase;letter-spacing:.04em}
+.tabs{display:flex;gap:8px;margin-bottom:12px}.tab{flex:1;padding:10px;border:1px solid var(--line);border-radius:99px;background:var(--card);color:var(--sub);font-weight:600}
+.tab.on{background:var(--acc);border-color:var(--acc);color:#fff}.box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:12px}
+label{display:block;font-size:12px;color:var(--sub);margin:8px 0 4px}
+input[type=text],select{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#101014;color:var(--txt);font-size:15px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sw{width:34px;height:34px;border-radius:50%;border:2px solid transparent;cursor:pointer}.sw.on{border-color:#fff;transform:scale(1.08)}
+.btn{padding:11px 14px;border:0;border-radius:12px;background:#2a2a32;color:#fff;font-weight:600;cursor:pointer}.btn.pri{background:var(--acc);width:100%}.btn.sm{padding:7px 10px;font-size:13px}
+.chk{display:flex;align-items:center;gap:8px;margin-top:10px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.slot{min-height:60px;padding:8px 6px;border-radius:12px;border:1px solid var(--line);background:#121216;text-align:center;font-size:13px;display:flex;flex-direction:column;justify-content:center;gap:3px;cursor:pointer}
+.slot.sel{border-color:var(--acc);background:#2a150c}.slot.empty{color:#555;border-style:dashed}.slot small{font-size:11px;color:var(--sub)}
+.msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#222;padding:9px 16px;border-radius:99px;border:1px solid var(--line);display:none;z-index:9}
+.hide{display:none}
+</style>
+</head>
+<body>
+<h1>Mosaico Pocket · 工牌与桌面</h1>
+<div class="tabs">
+  <button class="tab on" id="tb0" onclick="sw(0)">个人工牌</button>
+  <button class="tab" id="tb1" onclick="sw(1)">桌面排序</button>
+</div>
+<div id="p0">
+  <div class="box">
+    <label>昵称 (最多24字)</label><input id="nick" type="text" maxlength="24">
+    <label>头衔 / 身份</label><input id="role" type="text" maxlength="24">
+    <label>个性签名 (最多36字)</label><input id="bio" type="text" maxlength="36">
+    <label>联系方式 (微信 / 邮箱)</label><input id="contact" type="text" maxlength="36">
+    <label>主页链接 (可选)</label><input id="url" type="text" maxlength="80" placeholder="https://...">
+    <label>主题配色</label><div class="row" id="themes"></div>
+    <label>排版对齐</label>
+    <select id="corner"><option value="0">居中</option><option value="1">左上</option><option value="2">右上</option><option value="3">左下</option><option value="4">右下</option></select>
+    <label class="chk"><input id="show_city" type="checkbox"> 显示所在城市</label>
+    <label class="chk"><input id="keep_awake" type="checkbox"> 展示工牌时保持常亮</label>
+    <div style="margin-top:12px"><button class="btn pri" onclick="saveProf()">保存工牌</button></div>
+  </div>
+  <div class="box">
+    <div class="row">
+      <button class="btn sm" onclick="pickImg('avatar',160)">上传头像</button>
+      <button class="btn sm" onclick="delImg('avatar')">清除头像</button>
+      <button class="btn sm" onclick="pickImg('bg',480)">上传背景</button>
+      <button class="btn sm" onclick="delImg('bg')">清除背景</button>
+    </div>
+    <input id="fi" type="file" accept="image/*" class="hide">
+  </div>
+</div>
+<div id="p1" class="hide">
+  <div class="box">
+    <div style="font-size:13px;color:var(--sub);margin-bottom:8px">轻点两个格子即可交换位置；选中后可移除/恢复。</div>
+    <div class="row" style="margin-bottom:8px">
+      <button class="btn sm" id="bHide" onclick="toggleHide()" disabled>隐藏选中</button>
+      <button class="btn sm" onclick="resetLay()">恢复默认</button>
+    </div>
+    <div id="lay"></div>
+  </div>
+</div>
+<div class="msg" id="msg"></div>
+<script>
+const TC=['#111216','#ff4c01','#f2ede2','#0a222e','#1b102e'];
+let K='',TH=0,SEL=null,LAY=null,IMG_K='avatar',IMG_S=160;
+const $=id=>document.getElementById(id);
+function toast(t){const m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(m._t);m._t=setTimeout(()=>m.style.display='none',2200);}
+async function auth(){
+  if(location.hash.length>1){K=location.hash.slice(1);return;}
+  const r=await fetch('/api/session',{method:'POST',headers:{'X-Pocket-Join':'1'}});
+  if(!r.ok)throw new Error('请重新扫码连接');K=(await r.text()).trim();
+}
+async function api(u,opt={}){
+  opt.headers=Object.assign({'X-Pocket-Key':K},opt.headers||{});
+  const r=await fetch(u,opt);if(!r.ok)throw new Error('请求失败 '+r.status);return r;
+}
+function sw(i){$('p0').classList.toggle('hide',i!==0);$('p1').classList.toggle('hide',i!==1);$('tb0').classList.toggle('on',i===0);$('tb1').classList.toggle('on',i===1);if(i===1&&!LAY)loadLay();}
+function drawTh(){$('themes').innerHTML=TC.map((c,i)=>`<div class="sw ${i===TH?'on':''}" style="background:${c}" onclick="TH=${i};drawTh()"></div>`).join('');}
+async function loadProf(){
+  const d=await(await api('/api/badge/profile')).json();
+  ['nick','role','bio','contact','url'].forEach(k=>$(k).value=d[k]||'');
+  TH=d.theme||0;$('corner').value=d.corner||0;$('show_city').checked=!!d.show_city;$('keep_awake').checked=!!d.keep_awake;drawTh();
+}
+async function saveProf(){
+  const body={nick:$('nick').value,role:$('role').value,bio:$('bio').value,contact:$('contact').value,url:$('url').value,theme:TH,corner:+$('corner').value,show_city:$('show_city').checked?1:0,keep_awake:$('keep_awake').checked?1:0};
+  await api('/api/badge/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  toast('已发送，设备即将更新');
+}
+function pickImg(k,s){IMG_K=k;IMG_S=s;$('fi').value='';$('fi').click();}
+$('fi').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const img=new Image();img.src=URL.createObjectURL(f);await img.decode();
+  const cv=document.createElement('canvas');cv.width=cv.height=IMG_S;const cx=cv.getContext('2d');
+  const m=Math.min(img.width,img.height);cx.drawImage(img,(img.width-m)/2,(img.height-m)/2,m,m,0,0,IMG_S,IMG_S);
+  URL.revokeObjectURL(img.src);
+  const blob=await new Promise(res=>cv.toBlob(res,'image/jpeg',0.78));
+  if(blob.size>96*1024){toast('图片过大');return;}
+  await api('/api/badge/image?kind='+IMG_K,{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob});
+  toast('图片已上传');
+};
+async function delImg(k){await api('/api/badge/image?kind='+k,{method:'DELETE'});toast('已清除');}
+function slotHtml(pos,item,tag){
+  const sel=SEL&&SEL.t==='s'&&SEL.p===pos?'sel':'';
+  return `<div class="slot ${item?'':'empty'} ${sel}" onclick="tapSlot(${pos},${item?item.id:-1})">${item?item.n:'空位'}<small>${tag}</small></div>`;
+}
+function renderLay(){
+  const mp={};(LAY.apps||[]).forEach(a=>mp[a.id]=a);
+  let h='<h2>首页 Dock</h2><div class="grid">';
+  for(let i=0;i<3;i++){const id=LAY.dock[i];h+=slotHtml(48+i,id<255?mp[id]:null,'槽 '+(i+1));}
+  h+='</div>';
+  for(let p=0;p<LAY.pages;p++){
+    h+=`<h2>第 ${p+1} 页</h2><div class="grid">`;
+    for(let s=0;s<6;s++){const id=LAY.grid[p*6+s];h+=slotHtml(p*6+s,id<255?mp[id]:null,'#'+(s+1));}
+    h+='</div>';
+  }
+  if(LAY.removed&&LAY.removed.length){
+    h+='<h2>已移除</h2><div class="grid">';
+    LAY.removed.forEach(id=>{const a=mp[id];if(a)h+=`<div class="slot" onclick="restore(${id})">${a.n}<small>点按恢复</small></div>`;});
+    h+='</div>';
+  }
+  $('lay').innerHTML=h;
+  $('bHide').disabled=!(SEL&&SEL.t==='s'&&SEL.id>=0);
+}
+async function loadLay(){SEL=null;LAY=await(await api('/api/badge/layout')).json();renderLay();}
+async function tapSlot(pos,id){
+  if(!SEL){if(id>=0){SEL={t:'s',p:pos,id};renderLay();}return;}
+  if(SEL.p===pos){SEL=null;renderLay();return;}
+  await api('/api/badge/layout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'move',from:SEL.p,to:pos})});
+  toast('已交换');setTimeout(loadLay,350);
+}
+async function toggleHide(){
+  if(!SEL||SEL.id<0)return;
+  await api('/api/badge/layout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'remove',id:SEL.id})});
+  toast('已移除');setTimeout(loadLay,350);
+}
+async function restore(id){
+  await api('/api/badge/layout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'restore',id})});
+  toast('已恢复');setTimeout(loadLay,350);
+}
+async function resetLay(){
+  if(!confirm('恢复默认桌面排序？'))return;
+  await api('/api/badge/layout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'reset'})});
+  toast('已恢复默认');setTimeout(loadLay,350);
+}
+auth().then(loadProf).catch(e=>toast(e.message));
+</script>
+</body>
+</html>

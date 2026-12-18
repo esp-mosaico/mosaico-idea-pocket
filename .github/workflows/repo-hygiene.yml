@@ -14,10 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -42,6 +42,8 @@ jobs:
           PY
           python3 tools/app_catalog.py /tmp/pocket_catalog_check
           echo "OK: tools/app_catalog.py passed"
+          python3 tools/standalone_manifest.py product.json --emit-cmake /tmp/pocket_manifest_check/mosaico-product-manifest.cmake
+          echo "OK: tools/standalone_manifest.py passed"
 
       - name: Check SPDX license headers
         run: |
@@ -133,9 +135,3 @@ jobs:
               sys.exit(1)
           print(f"OK: checked relative links in {len(files)} Markdown files")
           PY
-
-  # NOTE: Once esp-mosaico-framework is publicly mirrored on github.com/esp-mosaico,
-  # add a `host-ctest` job that checks out the pinned framework version and runs:
-  #   cmake -S tests/sim -B build_sim -DMOSAICO_FRAMEWORK_ROOT="$GITHUB_WORKSPACE/esp-mosaico-framework"
-  #   cmake --build build_sim -j
-  #   ctest --test-dir build_sim --output-on-failure --no-tests=error

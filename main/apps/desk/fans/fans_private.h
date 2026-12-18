@@ -130,3 +130,5 @@ const b_fans_day_t *b_fans_inspected_day(const b_fans_model_t *m);
 bool b_fans_comparison(const b_fans_model_t *m,
                        const b_fans_day_t **earlier, const b_fans_day_t **later);
 void bf_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb);
+void bf_view_acquire(void);
+void bf_view_release(void);

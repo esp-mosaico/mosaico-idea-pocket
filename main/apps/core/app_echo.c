@@ -149,7 +149,7 @@ static void toggle_playback(mp_ctx_t *ctx, echo_state_t *st)
             if (ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Audio unavailable" : "音频未就绪");
             return;
         }
-        if (ctx->audio->echo_playing && ctx->audio->echo_active_slot == st->slot) {
+        if (mp_audio_echo_is_playing(ctx->audio) && mp_audio_echo_active_slot(ctx->audio) == st->slot) {
             mp_audio_echo_stop(ctx->audio);
             if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         } else if (mp_hw_echo_ensure_loaded(ctx->audio, st->slot) &&
@@ -171,7 +171,7 @@ static void delete_slot(mp_ctx_t *ctx, echo_state_t *st, int idx)
 {
     if (!ctx || !ctx->store || idx < 0 || idx >= MP_ECHO_SLOTS) return;
     if (st && st->rec_active &&
-        ((ctx->audio && ctx->audio->echo_active_slot == idx) || idx == st->slot)) {
+        ((ctx->audio && mp_audio_echo_active_slot(ctx->audio) == idx) || idx == st->slot)) {
         if (ctx->audio) (void)mp_audio_echo_rec_stop(ctx->audio);
         st->rec_active = false;
     }
@@ -230,25 +230,6 @@ static bool echo_back(mp_ctx_t *ctx, void *state)
     return false;
 }
 
-static float sample_playback_level(const mp_audio_t *a, int slot)
-{
-    if (!a || !a->echo_playing || slot < 0 || slot >= MP_ECHO_SLOTS) return 0.0f;
-    const int16_t *buf = a->echo_buf[slot];
-    uint32_t len = a->echo_len[slot];
-    if (!buf || len == 0u) return 0.0f;
-    float fpos = mp_clampf(a->echo_play_pos, 0.0f, (float)(len - 1u));
-    uint32_t pos = (uint32_t)fpos;
-    uint32_t peak = 0u;
-    uint32_t end = pos + 96u;
-    if (end > len) end = len;
-    for (uint32_t i = pos; i < end; i += 3u) {
-        int32_t s = (int32_t)buf[i];
-        uint32_t ab = (uint32_t)(s < 0 ? -s : s);
-        if (ab > peak) peak = ab;
-    }
-    return mp_clampf((float)peak * (1.0f / 18000.0f), 0.0f, 1.0f);
-}
-
 static void echo_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
 {
     if (!ctx || !state) return;
@@ -261,10 +242,10 @@ static void echo_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
         finish_record(ctx, st);
     }
 
-    bool playing = (ctx->audio != NULL && ctx->audio->echo_playing);
-    int play_slot = (playing && ctx->audio->echo_active_slot >= 0 &&
-                     ctx->audio->echo_active_slot < MP_ECHO_SLOTS)
-                  ? (int)ctx->audio->echo_active_slot
+    bool playing = mp_audio_echo_is_playing(ctx->audio);
+    int active_slot = mp_audio_echo_active_slot(ctx->audio);
+    int play_slot = (playing && active_slot >= 0 && active_slot < MP_ECHO_SLOTS)
+                  ? active_slot
                   : st->slot;
     bool active = st->rec_active || playing;
     float dt_s = mp_clampf((float)dt_ms * 0.001f, 0.0f, 0.1f);
@@ -287,11 +268,11 @@ static void echo_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
     }
     float target_vu = 0.0f;
     if (st->rec_active) {
-        float rec_l = ctx->audio ? ctx->audio->echo_rec_level : 0.0f;
+        float rec_l = mp_audio_echo_rec_level(ctx->audio);
         target_vu = (rec_l > dsp_norm) ? rec_l : dsp_norm;
         if (target_vu < 0.08f) target_vu = 0.08f;
     } else if (playing) {
-        target_vu = sample_playback_level(ctx->audio, play_slot);
+        target_vu = mp_audio_echo_play_level(ctx->audio, play_slot);
         if (target_vu < 0.10f) {
             target_vu = 0.12f + 0.08f * mp_sinf((float)st->anim_ms * 0.009f);
         }
@@ -351,7 +332,7 @@ static void echo_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         bool key = ev->type == MP_INP_INTERACT_LEFT || ev->type == MP_INP_INTERACT_RIGHT;
         int start_y = ev->y - ev->dy;
         if (!st->rec_active && (key || (start_y >= 318 && start_y < 376))) {
-            if (ctx->audio && ctx->audio->echo_playing) mp_audio_echo_stop(ctx->audio);
+            if (mp_audio_echo_is_playing(ctx->audio)) mp_audio_echo_stop(ctx->audio);
             st->slot = (st->slot + MP_ECHO_SLOTS + (next ? 1 : -1)) % MP_ECHO_SLOTS;
             if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         }
@@ -395,7 +376,7 @@ static void echo_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     if (ev->type == MP_INP_LONG_PRESS) {
         /* Keep transfer out of the recorder controls and never interrupt audio. */
         if (mp_ui_hit_rect(ev->x, ev->y, 144, 0, 192, MP_COMPACT_HEADER_H) &&
-            !st->rec_active && !(ctx->audio && ctx->audio->echo_playing)) {
+            !st->rec_active && !mp_audio_echo_is_playing(ctx->audio)) {
             if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
             if (ctx->open_app) ctx->open_app(ctx, MP_APP_VAULT, 2u);
             return;
@@ -459,7 +440,7 @@ static void echo_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         if (idx < 0) idx = 0;
         if (idx >= MP_ECHO_SLOTS) idx = MP_ECHO_SLOTS - 1;
         if (st->rec_active) finish_record(ctx, st);
-        if (ctx->audio && ctx->audio->echo_playing) mp_audio_echo_stop(ctx->audio);
+        if (mp_audio_echo_is_playing(ctx->audio)) mp_audio_echo_stop(ctx->audio);
         st->slot = idx;
         if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         return;
@@ -679,7 +660,7 @@ static void draw_tape_slot_ruler(const mp_ctx_t *ctx, const echo_state_t *st, mp
             mp_gfx_fill_rect(fb, bar_x, bar_y, bar_w, 5, ECHO_C_RULE_SUB);
             uint32_t dur_ds = slot_m->duration_ds;
             if (sel && st->rec_active && ctx->audio) {
-                dur_ds = (ctx->audio->echo_len[i] * 10u) / MP_AUDIO_RATE;
+                dur_ds = (mp_audio_echo_samples(ctx->audio, i) * 10u) / MP_AUDIO_RATE;
             }
             int fill_w = (int)((dur_ds * (uint32_t)bar_w) / 100u);
             if (fill_w < 6) fill_w = 6;
@@ -709,7 +690,7 @@ static void draw_transport_deck(const mp_ctx_t *ctx, const echo_state_t *st, mp_
     if (!ctx || !ctx->store) return;
     const mp_echo_meta_t *em = &ctx->store->echo_slots[st->slot];
     bool en = ctx->lang_en;
-    bool playing = (ctx->audio != NULL && ctx->audio->echo_playing && ctx->audio->echo_active_slot == st->slot);
+    bool playing = (mp_audio_echo_is_playing(ctx->audio) && mp_audio_echo_active_slot(ctx->audio) == st->slot);
     bool has = (em->valid != 0u);
     bool loop_on = (em->repeat_daily != 0u);
 
@@ -787,8 +768,8 @@ static void echo_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
     int slot = mp_clampi(st->slot, 0, MP_ECHO_SLOTS - 1);
     const mp_echo_meta_t *em = &ctx->store->echo_slots[slot];
     bool en = ctx->lang_en;
-    bool playing = (ctx->audio != NULL && ctx->audio->echo_playing);
-    bool playing_this = (playing && ctx->audio->echo_active_slot == slot);
+    bool playing = mp_audio_echo_is_playing(ctx->audio);
+    bool playing_this = (playing && mp_audio_echo_active_slot(ctx->audio) == slot);
     bool active = st->rec_active || playing;
 
     static const char *const k_pm_zh[3] = {"原声", "花栗鼠", "老电台"};
@@ -813,12 +794,12 @@ static void echo_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
     /* 3. Centered Crisp Recording Timecode Readout (y=292..316) */
     char time_s[64];
     if (st->rec_active) {
-        uint32_t rec_s = ctx->audio ? (ctx->audio->echo_len[slot] / MP_AUDIO_RATE) : 0u;
+        uint32_t rec_s = mp_audio_echo_samples(ctx->audio, slot) / MP_AUDIO_RATE;
         snprintf(time_s, sizeof(time_s), "REC  00:%02u / 10s  ·  CH %02d",
                  (unsigned)rec_s, slot + 1);
         mp_font_draw_aligned(fb, MP_FONT_SM, 24, 294, 432, MP_ALIGN_CENTER, time_s, MP_C_ORANGE, 255u);
     } else if (playing_this) {
-        float fpos = mp_clampf(ctx->audio->echo_play_pos, 0.0f, (float)(MP_AUDIO_RATE * 10u));
+        float fpos = mp_clampf(mp_audio_echo_play_pos(ctx->audio), 0.0f, (float)(MP_AUDIO_RATE * 10u));
         uint32_t cur_s = (uint32_t)fpos / MP_AUDIO_RATE;
         uint32_t tot_s = (em->duration_ds > 0u && em->duration_ds < 10u)
                        ? 1u : ((em->duration_ds + 5u) / 10u);
@@ -856,7 +837,7 @@ static bool echo_mcp_cmd(mp_ctx_t *ctx, void *state, const char *action,
     if (strcmp(action, "slot") == 0) {
         int next = mp_clampi((int)p1, 0, MP_ECHO_SLOTS - 1);
         if (st->rec_active) finish_record(ctx, st);
-        if (ctx->audio && ctx->audio->echo_playing) mp_audio_echo_stop(ctx->audio);
+        if (mp_audio_echo_is_playing(ctx->audio)) mp_audio_echo_stop(ctx->audio);
         st->slot = next;
         if (reply && cap > 0u) snprintf(reply, cap, "{\"slot\":%d}", st->slot);
         return true;
@@ -877,7 +858,7 @@ static bool echo_mcp_cmd(mp_ctx_t *ctx, void *state, const char *action,
         if (p1 >= 0 && p1 < MP_ECHO_SLOTS) st->slot = (int)p1;
         toggle_playback(ctx, st);
         if (reply && cap > 0u) {
-            bool playing = (ctx->audio && ctx->audio->echo_playing && ctx->audio->echo_active_slot == st->slot);
+            bool playing = (mp_audio_echo_is_playing(ctx->audio) && mp_audio_echo_active_slot(ctx->audio) == st->slot);
             snprintf(reply, cap, "{\"playing\":%s,\"slot\":%d}", playing ? "true" : "false", st->slot);
         }
         return true;

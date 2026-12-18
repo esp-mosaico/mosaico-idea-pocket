@@ -6,7 +6,7 @@
 
 - Aligned release packaging and `iris_gateway` tooling with the updated `esp-mosaico-vibe` / `esp-mosaico-utils` `product_contract.json` contract.
 - Lowered `tools/prepare_vibe_bundle.py` default `minimum_recovery_version` from `0.5.1` back to **`0.3.0`** to match upstream `mosaico-tools/product_contract.json`, so devices on Vibe Mode `0.3.0` and newer install the single unified `mosaico-pocket-v1.1.1.irisfw` release bundle directly without a separate compatibility build.
-- Updated `tools/pocket.py` to prefer `esp-mosaico-vibe`'s `iris_gateway` tools (with fallback to `esp-mosaico-framework`) so the gateway client matches the daemon launched by `mosaico.py`.
+- Updated `tools/pocket.py` to prefer `esp-mosaico-vibe`'s `iris_gateway` tools (with fallback to `mosaico-idea-sdk`) so the gateway client matches the daemon launched by `mosaico.py`.
 - Updated `main/shell/mp_home.c` so the top-left home status bar unconditionally displays the current firmware version (`v<version>` from `mosaico_product_manifest_contract.product_version`, e.g. `v1.1.1`); charging and USB states remain shown via the top-right icons, Control Center, Hero card battery page, and Settings → Hardware.
 - **Automatic IP & manual Time Zone support**: Added `main/core/mp_tz.{h,c}` (42 global zones sorted west-to-east with classic POSIX DST rules, 80+ IANA aliases, unlisted offset fallback with inverted POSIX sign, and zero-allocation JSON parser) and `main/hw/mp_tz_net.{h,c}` (PSRAM-backed asynchronous HTTPS lookup across `ipwho.is`, `api.ip.sb`, `get.geojs.io`, and `api.ipapi.is`, triggered 2 s after Wi-Fi link-up with retry backoff and SSID-change refresh). Reuses unused bytes `1..5` of `mp_store_t.app_data[MP_APP_SETTINGS]` with zero NVS schema migration or shared framework edits, adds **Settings → Time Zone** right below Language (Auto toggle, Detect now, header refresh, live `HH:MM · UTC±H`, and manual picker that stops further lookups), updates World Clock to follow the active DST-aware local zone (including half/quarter-hour offsets), and adds the `timezone` ASan+UBSan suite (14 suites total).
 - **Open-source release, real-data feeds & security hardening** *(applied to this public source release after the initial `mosaico.ai` `v1.1.1` `.irisfw` build)*:
@@ -23,7 +23,7 @@
 
 ## 1.1.0 — 2026-12-16
 
-- Updated the release target to **1.1.0** on ESP-Mosaico Framework v8.3.0 (`ESP-IDF v6.1-dev-8142-g188e3e55bb2`) and set `minimum_recovery_version` to `0.5.1` in the published `.irisfw` bundle (keeping a `0.3.0`-tagged copy with byte-identical component binaries for compatibility testing on Vibe 0.3.0).
+- Updated the release target to **1.1.0** on Mosaico IDEA SDK v8.3.0 (`ESP-IDF v6.1-dev-8142-g188e3e55bb2`) and set `minimum_recovery_version` to `0.5.1` in the published `.irisfw` bundle (keeping a `0.3.0`-tagged copy with byte-identical component binaries for compatibility testing on Vibe 0.3.0).
 - Expanded the suite to **38 micro-applications** (36 built-in + 2 auto-discovered component apps: 3D `cube` Rubik's Cube and 3D `supercar` Aero GT / transforming Orbit robot with bilingual voice greeting and MCP pose actions), supported by the component app catalog and shared 3D rasterizer (`main/core/scene3d/`).
 - Added the dual home analog dials (Mosaico Tapisserie and Orbital Regulator), top pull-down Notification Center (last 20 entries per boot with per-app delivery rules), and Vibe-style hierarchical System Settings overlay (`assets/vibe_icons.bin`) featuring shared info keys, 30% Eco brightness cap, and 3-tier factory reset (system only / wipe photos / erase all).
 - Upgraded Photo Vault & transfer to **128 photos** with browser-based two-way QR photo/audio transfer (`tools/pocket_link/`) and a signed iPhone Shortcut (`发到 Pocket.shortcut`), alongside 8 Echo voice slots and BLE 5.0 export.
@@ -35,7 +35,7 @@
 
 ## 1.0.0 — 2026-12-14
 
-- Initial public release of Mosaico Pocket 1.0.0 for ESP32-S31 on ESP-Mosaico Framework v8.2.0 (`ABI v3`, scaffold revision 5) with a `480x480` AMOLED touch UI.
+- Initial public release of Mosaico Pocket 1.0.0 for ESP32-S31 on Mosaico IDEA SDK v8.2.0 (`ABI v3`, scaffold revision 5) with a `480x480` AMOLED touch UI.
 - Implemented 36 built-in micro-applications across 6 curated, editable desktop pages (Core & Daily, Living Desk, Tools & RF, Arcade & Toys, Focus & Health, OCTAVE Music) plus a customizable 3-slot Home Dock (XiaoZhi AI, Camera Vision, System Settings) with drag-to-reorder and remove/restore support.
 - Added watch-style multitasking shell services: Recents card switcher (up to 6 previews with privacy icons and session restoration), bottom-edge quick switch, pull-down Control Center with swipeable background task card, pixel-shifted Always-On Display, game-safe alert deferral, and bilingual English/Simplified Chinese UI.
 - Integrated seven XiaoZhi MCP tools (five general product tools with on-demand foreground action discovery, read-only `query_stock` and request-scoped `self.camera.take_photo`) and persistent on-device care automation rules (`self.automation.add`).

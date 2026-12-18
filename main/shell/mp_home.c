@@ -279,9 +279,9 @@ void mp_home_render(mp_shell_t *sh, mp_canvas_t *fb)
     };
     mp_ui_status_bar(fb, &st_info);
 
-    /* Official 22-home Hero card: 454x206 r40 #191B1D @(13, 62) */
+    /* Official 22-home Hero card: 454x206 r40 #181819 @(13, 62) */
     mp_gfx_fill_round_rect(fb, 13, 62, 454, 206, 40, MP_C_CARD);
-    mp_gfx_stroke_round_rect(fb, 13, 62, 454, 206, 40, 1, MP_C_GRAY5, 190);
+    mp_gfx_stroke_round_rect(fb, 13, 62, 454, 206, 40, 1, MP_C_GRAY5, MP_BORDER_FLOAT_A);
     if (xmas) render_hero_snow_cap(fb);
 
     /* Left column inside Hero card: orange brand dot + 4-mode cycle dots + digital time */
@@ -305,8 +305,11 @@ void mp_home_render(mp_shell_t *sh, mp_canvas_t *fb)
     bool showing_bg = mp_bg_any_active(&sh->bg) && (sh->home_hero_mode == 0 || sh->home_hero_mode == 2);
     uint16_t pill_bg = showing_bg ? MP_C_ORANGE
                      : (xmas_greet ? mp_rgb565_rgb(0x2D, 0x1D, 0x20)
-                                   : mp_rgb565_rgb(0x27, 0x2A, 0x2D));
+                                   : MP_C_HERO);
     mp_gfx_fill_round_rect(fb, 34, 214, 226, 36, 18, pill_bg);
+    if (!showing_bg && !xmas_greet) {
+        mp_gfx_stroke_round_rect(fb, 34, 214, 226, 36, 18, 1, MP_C_GRAY5, 95);
+    }
     if (xmas_greet) {
         mp_gfx_stroke_round_rect(fb, 34, 214, 226, 36, 18, 1, mp_rgb565_rgb(0xC8, 0x36, 0x38), 130);
         float spin = ((float)((sh->ctx.now_ms + sh->home_snow_boost_ms) % 9000u) / 9000.0f) * 6.2831853f;

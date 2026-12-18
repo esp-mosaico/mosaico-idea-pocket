@@ -50,7 +50,6 @@ if(MOSAICO_PRODUCT_ASSET_COUNT GREATER 0)
 endif()
 
 idf_component_register(
-    EMBED_TXTFILES "hw/pocket_share.html"
     SRCS
         "main.c"
         "${MOSAICO_PRODUCT_ADAPTER_SOURCE}"
@@ -64,6 +63,16 @@ idf_component_register(
         ${MOSAICO_PRODUCT_INCLUDE_DIRS}
     PRIV_REQUIRES
         mosaico_board
+        mosaico_gfx
+        mosaico_fonts
+        mosaico_canvas_font
+        mosaico_jpeg
+        mosaico_zlib
+        mosaico_tz
+        mosaico_calendar
+        mosaico_dsp
+        mosaico_audio
+        mosaico_nand_storage
         mosaico_iris
         esp_iris
         esp_mosaico_boot
@@ -71,13 +80,25 @@ idf_component_register(
         esp_hw_support
         espressif__tinyusb
         espressif__esp_tinyusb
+        espressif__freetype
+        esp_audio_codec
         nvs_flash
         ${_mosaico_product_private_requires})
 
-# Embed the signed archive byte for byte. Shortcuts uses the filename as its display name.
-target_add_binary_data(${COMPONENT_LIB}
-    "${CMAKE_CURRENT_LIST_DIR}/../tools/pocket_link/shortcuts/发到 Pocket.shortcut"
-    BINARY RENAME_TO pocket_shortcut)
+# Compress embedded HTML portals (gzip) and signed iOS Shortcut archive (zlib-9)
+# at build time via the shared SDK web-asset helper.
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    include("${MOSAICO_IDEA_SDK_ROOT}/cmake/mosaico_web_assets.cmake")
+    mosaico_embed_compressed_assets(${COMPONENT_LIB}
+        TARGET_NAME pocket_web_assets
+        GZIP
+            "hw/pocket_share.html:pocket_share_html_gz"
+            "hw/badge_portal.html:badge_portal_html_gz"
+            "hw/undercover_portal.html:undercover_portal_html_gz"
+        ZLIB_HDR
+            "../tools/pocket_link/shortcuts/发到 Pocket.shortcut:pocket_shortcut_z"
+    )
+endif()
 
 # Bound the physical output only. Vibe keeps the user's normal brightness.
 target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=mosaico_hw_set_backlight")
@@ -97,7 +118,8 @@ endif()
 
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    MOSAICO_PRODUCT_DESCRIPTOR_GETTER=${MOSAICO_PRODUCT_DESCRIPTOR_GETTER})
+    MOSAICO_PRODUCT_DESCRIPTOR_GETTER=${MOSAICO_PRODUCT_DESCRIPTOR_GETTER}
+    MP_FONT_USE_FREETYPE=1)
 if(MOSAICO_PRODUCT_BOARD_CONFIG_GETTER)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE
         MOSAICO_PRODUCT_BOARD_CONFIG_GETTER=${MOSAICO_PRODUCT_BOARD_CONFIG_GETTER})
@@ -105,9 +127,9 @@ endif()
 
 # Keep the app within the retained 7 MiB partition while optimizing hot paths separately.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Os)
-# Compile hot 2D software rasterizer, font renderer, icon blit & DSP at -O3
+# Compile hot 3D software rasterizer, font renderer & icon blit at -O3
+# (mosaico_gfx, mosaico_dsp, and mosaico_audio carry their own -O3 flags in the SDK)
 set_source_files_properties(
-    "${CMAKE_CURRENT_LIST_DIR}/core/mp_gfx.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/scene3d/mesh.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/scene3d/scene.c"
     "${CMAKE_CURRENT_LIST_DIR}/apps/desk/supercar/robot.c"
@@ -117,7 +139,6 @@ set_source_files_properties(
     "${CMAKE_CURRENT_LIST_DIR}/core/mp_assets.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/mp_font.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/mp_icons.c"
-    "${CMAKE_CURRENT_LIST_DIR}/core/mp_dsp.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/mp_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/shell/mp_sessions.c"
     "${CMAKE_CURRENT_LIST_DIR}/product_content_adapter.c"

@@ -1,0 +1,11 @@
+{
+  "id": 41,
+  "slug": "nettest",
+  "zh": "网络测速",
+  "en": "Speed Test",
+  "template": "dashboard",
+  "icon": "nettest",
+  "aliases": ["网速测试", "网络速度", "wifi speed", "net speed"],
+  "actions": ["status", "start", "stop"],
+  "service": false
+}

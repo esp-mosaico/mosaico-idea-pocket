@@ -40,14 +40,16 @@ static bool task_active(const mp_bg_t *bg, mp_task_id_t id, bool paused)
     case MP_TASK_TIMER: return bg->timer_running || (paused && bg->timer_paused);
     case MP_TASK_SW: return bg->sw_running || (paused && bg->sw_elapsed_ms);
     case MP_TASK_NOISE: return bg->noise_playing || (paused && bg->noise_paused);
+    case MP_TASK_RADIO: return bg->radio_playing || (paused && bg->radio_paused);
+    case MP_TASK_NETEASE: return bg->ncm_playing || (paused && bg->ncm_paused);
     default: return false;
     }
 }
 
 mp_task_id_t mp_task_next(const mp_bg_t *bg, mp_task_id_t current, int step)
 {
-    for (int i = 1; i <= 4; ++i) {
-        mp_task_id_t id = (mp_task_id_t)(1 + (current - 1 + 8 + i * step) % 4);
+    for (int i = 1; i <= 6; ++i) {
+        mp_task_id_t id = (mp_task_id_t)(1 + (current - 1 + 12 + i * step) % 6);
         if (task_active(bg, id, true)) return id;
     }
     return MP_TASK_NONE;
@@ -58,7 +60,11 @@ void mp_task_open(mp_shell_t *sh, mp_task_id_t id)
     mp_shell_set_cc(sh, false);
     if (id == MP_TASK_TIMER || id == MP_TASK_SW)
         sh->ctx.open_app(&sh->ctx, MP_APP_CLOCK, id == MP_TASK_TIMER ? 2 : 1);
-    else sh->ctx.open_app(&sh->ctx, id == MP_TASK_FOCUS ? MP_APP_FOCUS : MP_APP_NOISE, 0);
+    else if (id == MP_TASK_RADIO || id == MP_TASK_NETEASE) {
+        mp_app_id_t rid = MP_APP_NOISE;
+        (void)mp_app_resolve_alias(id == MP_TASK_NETEASE ? "netease" : "radio", &rid, NULL);
+        sh->ctx.open_app(&sh->ctx, rid, 0);
+    } else sh->ctx.open_app(&sh->ctx, id == MP_TASK_FOCUS ? MP_APP_FOCUS : MP_APP_NOISE, 0);
 }
 
 void mp_task_label(const mp_shell_t *sh, mp_task_id_t id, char *title, size_t nt, char *value, size_t nv)
@@ -67,9 +73,19 @@ void mp_task_label(const mp_shell_t *sh, mp_task_id_t id, char *title, size_t nt
     const mp_bg_t *bg = &sh->bg;
     const char *name = id == MP_TASK_FOCUS ? (en ? "Focus" : "专注") :
                        id == MP_TASK_TIMER ? (en ? "Timer" : "倒计时") :
-                       id == MP_TASK_SW ? (en ? "Stopwatch" : "秒表") : (en ? "Noise" : "白噪音");
+                       id == MP_TASK_SW ? (en ? "Stopwatch" : "秒表") :
+                       id == MP_TASK_RADIO ? (en ? "Radio" : "电台") :
+                       id == MP_TASK_NETEASE ? (en ? "NetEase" : "网易云") : (en ? "Noise" : "白噪音");
     bool paused = id != MP_TASK_NONE && !task_active(bg, id, false);
     snprintf(title, nt, "%s%s", name, paused ? (en ? " · Paused" : " · 已暂停") : "");
+    if (id == MP_TASK_RADIO) {
+        snprintf(value, nv, "%s", bg->radio_station[0] ? bg->radio_station : (en ? "Online" : "在线"));
+        return;
+    }
+    if (id == MP_TASK_NETEASE) {
+        snprintf(value, nv, "%s", bg->ncm_title[0] ? bg->ncm_title : (en ? "Music" : "云音乐"));
+        return;
+    }
     uint32_t ms = id == MP_TASK_FOCUS ? bg->pomo_rem_ms : id == MP_TASK_TIMER ? bg->timer_rem_ms :
                   id == MP_TASK_SW ? bg->sw_elapsed_ms : bg->noise_rem_ms;
     unsigned sec = id == MP_TASK_SW ? ms / 1000 : (ms + 999) / 1000;
@@ -89,11 +105,11 @@ void mp_cc_render(mp_shell_t *sh, mp_canvas_t *fb)
     int oy = (int)sh->cc_slide_y;
     mp_gfx_fill_rect(fb, 0, 0, 480, 480 + oy, MP_C_BG);
     uint16_t c_card   = MP_C_CARD;
-    uint16_t c_tile   = mp_rgb565_rgb(0x27, 0x2A, 0x2D);
-    uint16_t c_bdr    = mp_rgb565_rgb(0x3D, 0x41, 0x45);
+    uint16_t c_tile   = MP_C_HERO;
+    uint16_t c_bdr    = MP_C_GRAY5;
     uint16_t c_acc    = MP_C_ORANGE;
-    uint16_t c_acc_lo = mp_rgb565_rgb(0x33, 0x1D, 0x12);
-    uint16_t c_ok_lo  = mp_rgb565_rgb(0x14, 0x29, 0x1C);
+    uint16_t c_acc_lo = MP_C_ACCENT_LOW;
+    uint16_t c_ok_lo  = MP_C_OK_LOW;
 
     /* Top grab handle */
     mp_gfx_fill_round_rect(fb, 212, oy + 6, 56, 4, 2, MP_C_GRAY4);
@@ -103,10 +119,10 @@ void mp_cc_render(mp_shell_t *sh, mp_canvas_t *fb)
     int pill_ty = oy + 16 + (34 - sm_lh) / 2;
 
     /* Left Pill: Wi-Fi status (tapping opens Wi-Fi setup) */
-    mp_gfx_fill_round_rect(fb, 40, oy + 16, 128, 34, 17, s->wifi_online ? c_ok_lo : c_card);
-    mp_gfx_stroke_round_rect(fb, 40, oy + 16, 128, 34, 17, 1, s->wifi_online ? MP_C_OK : c_bdr, 180);
-    mp_vibe_icon(fb, s->wifi_online ? MP_VI_ONLINE : MP_VI_OFFLINE, 58, oy + 33);
-    mp_font_draw_aligned(fb, MP_FONT_SM, 72, pill_ty, 94, MP_ALIGN_LEFT,
+    mp_gfx_fill_round_rect(fb, 36, oy + 16, 134, 34, 17, s->wifi_online ? c_ok_lo : c_card);
+    mp_gfx_stroke_round_rect(fb, 36, oy + 16, 134, 34, 17, 1, s->wifi_online ? MP_C_OK : c_bdr, MP_BORDER_FLOAT_A);
+    mp_vibe_icon(fb, s->wifi_online ? MP_VI_ONLINE : MP_VI_OFFLINE, 54, oy + 33);
+    mp_font_draw_aligned(fb, MP_FONT_SM, 68, pill_ty, 96, MP_ALIGN_LEFT,
                          s->wifi_online ? (en ? "Wi-Fi On" : "已连 Wi-Fi")
                                         : (en ? "No Wi-Fi" : "未连 Wi-Fi"),
                          s->wifi_online ? MP_C_OK : MP_C_TEXT_SEC, 255);
@@ -138,8 +154,9 @@ void mp_cc_render(mp_shell_t *sh, mp_canvas_t *fb)
     mp_font_draw_aligned(fb, MP_FONT_SM, 365, pill_ty, 48, MP_ALIGN_RIGHT, bat, MP_C_TEXT_TER, 255);
     mp_ui_battery(fb, 432, oy + 33, s->battery_valid, s->charging, s->battery_pct);
 
-    /* Top-Left plate: 212x188 r30 @(16, 58) -> y=58..246 (flush with right column!) */
-    mp_gfx_fill_round_rect(fb, 16, oy + 58, 212, 188, 30, c_card);
+    /* Top-Left plate: 212x188 r28 @(16, 58) -> y=58..246 (flush with right column!) */
+    mp_gfx_fill_round_rect(fb, 16, oy + 58, 212, 188, 28, c_card);
+    mp_gfx_stroke_round_rect(fb, 16, oy + 58, 212, 188, 28, 1, c_bdr, MP_BORDER_CARD_A);
     bool states[4] = {
         sh->active_app == MP_APP_LIGHT,
         st->dnd_enabled != 0,
@@ -165,19 +182,22 @@ void mp_cc_render(mp_shell_t *sh, mp_canvas_t *fb)
     /* Top-Right: Mute & Vibrate rounded tiles @(246..460, y=58..148) */
     bool muted = st->muted != 0;
     bool haptics = st->haptics_on != 0;
-    mp_gfx_fill_round_rect(fb, 246, oy + 58, 101, 90, 26, muted ? c_acc : c_card);
+    mp_gfx_fill_round_rect(fb, 246, oy + 58, 101, 90, MP_RADIUS_CARD_L, muted ? c_acc : c_card);
+    if (!muted) mp_gfx_stroke_round_rect(fb, 246, oy + 58, 101, 90, MP_RADIUS_CARD_L, 1, c_bdr, MP_BORDER_CARD_A);
     mp_icon_mute(fb, 296, oy + 92, 32, MP_C_WHITE, muted);
     mp_font_draw_aligned(fb, MP_FONT_SM, 246, oy + 118, 101, MP_ALIGN_CENTER,
                          muted ? (en ? "Muted" : "已静音") : (en ? "Sound" : "有声"),
                          muted ? MP_C_WHITE : MP_C_TEXT_SEC, 255);
 
-    mp_gfx_fill_round_rect(fb, 359, oy + 58, 101, 90, 26, haptics ? c_acc : c_card);
+    mp_gfx_fill_round_rect(fb, 359, oy + 58, 101, 90, MP_RADIUS_CARD_L, haptics ? c_acc : c_card);
+    if (!haptics) mp_gfx_stroke_round_rect(fb, 359, oy + 58, 101, 90, MP_RADIUS_CARD_L, 1, c_bdr, MP_BORDER_CARD_A);
     if (!mp_vibe_icon(fb, MP_VI_HAPTIC, 409, oy + 92)) mp_icon_vibrate(fb, 409, oy + 92, 32, MP_C_WHITE);
     mp_font_draw_aligned(fb, MP_FONT_SM, 359, oy + 118, 101, MP_ALIGN_CENTER,
                          en ? "Haptic" : "震动", haptics ? MP_C_WHITE : MP_C_TEXT_SEC, 255);
 
-    /* Subboard & Unified Settings card: 214x90 r26 @(246, 156) -> y=156..246 */
-    mp_gfx_fill_round_rect(fb, 246, oy + 156, 214, 90, 26, c_card);
+    /* Subboard & Unified Settings card: 214x90 r24 @(246, 156) -> y=156..246 */
+    mp_gfx_fill_round_rect(fb, 246, oy + 156, 214, 90, MP_RADIUS_CARD_L, c_card);
+    mp_gfx_stroke_round_rect(fb, 246, oy + 156, 214, 90, MP_RADIUS_CARD_L, 1, c_bdr, MP_BORDER_CARD_A);
     char set_hdr[32];
     snprintf(set_hdr, sizeof(set_hdr), en ? "SETTINGS · %u°%s" : "设置 · %u°%s",
              (unsigned)((s->screen_rot & 3u) * 90u),
@@ -186,11 +206,12 @@ void mp_cc_render(mp_shell_t *sh, mp_canvas_t *fb)
     char slot_line[40];
     snprintf(slot_line, sizeof(slot_line), "L:%s  R:%s",
              subboard_tag(s->slot_left, en), subboard_tag(s->slot_right, en));
-    mp_font_draw(fb, MP_FONT_BODY, 264, oy + 200, slot_line, MP_C_WHITE, 255);
-    mp_icon_chevron_right(fb, 434, oy + 202, 16, MP_C_GRAY4);
+    mp_ui_label(fb, (mp_box_t){264, oy + 196, 156, 34}, MP_FONT_BODY, MP_ALIGN_LEFT, slot_line, MP_C_WHITE);
+    mp_icon_chevron_right(fb, 436, oy + 202, 16, MP_C_GRAY4);
 
-    /* Bottom-Left plate: 212x194 r30 @(16, 258) -> y=258..452 (flush with vertical sliders!) */
-    mp_gfx_fill_round_rect(fb, 16, oy + CC_VBAR_Y, 212, 194, 30, c_card);
+    /* Bottom-Left plate: 212x194 r28 @(16, 258) -> y=258..452 (flush with vertical sliders!) */
+    mp_gfx_fill_round_rect(fb, 16, oy + CC_VBAR_Y, 212, 194, 28, c_card);
+    mp_gfx_stroke_round_rect(fb, 16, oy + CC_VBAR_Y, 212, 194, 28, 1, c_bdr, MP_BORDER_CARD_A);
     if (!task_active(&sh->bg, sh->cc_task, true)) sh->cc_task = mp_task_next(&sh->bg, MP_TASK_NONE, 1);
     bool playing = task_active(&sh->bg, sh->cc_task, false);
     char title[48], value[32];
@@ -198,7 +219,7 @@ void mp_cc_render(mp_shell_t *sh, mp_canvas_t *fb)
     mp_font_draw_aligned(fb, MP_FONT_SM, 22, oy + 275, 200, MP_ALIGN_CENTER, title, MP_C_TEXT_TER, 255);
     mp_font_draw_aligned(fb, MP_FONT_LG, 20, oy + 307, 204, MP_ALIGN_CENTER, value, MP_C_WHITE, 255);
     int count = 0, selected = 0;
-    for (int i = 1; i <= 4; ++i) {
+    for (int i = 1; i <= 6; ++i) {
         if (!task_active(&sh->bg, (mp_task_id_t)i, true)) continue;
         if (sh->cc_task == (mp_task_id_t)i) selected = count;
         ++count;
@@ -394,6 +415,8 @@ bool mp_cc_tap(mp_shell_t *sh, int x, int y)
             case MP_TASK_TIMER: mp_bg_timer_toggle(&sh->bg); break;
             case MP_TASK_SW: mp_bg_sw_toggle(&sh->bg); break;
             case MP_TASK_NOISE: mp_bg_noise_toggle(&sh->bg); break;
+            case MP_TASK_RADIO: mp_bg_radio_toggle(&sh->bg); break;
+            case MP_TASK_NETEASE: mp_bg_ncm_toggle(&sh->bg); break;
             default:
                 mp_bg_noise_start(&sh->bg, st->noise_timer_min);
                 sh->cc_task = MP_TASK_NOISE;

@@ -48,6 +48,24 @@ void mp_transfer_http_get_status(mp_transfer_http_status_t *out);
 void mp_transfer_http_sim_peer(bool connected);
 #endif
 
+/* Custom on-demand portal app sharing the single httpd/Session-AP instance.
+ * Starting one portal stops any active Vault or custom portal cleanly. */
+typedef struct {
+    const char *tag;
+    uint8_t max_routes;
+    bool multi_client; /* Increase socket budget for party rooms (up to 8 phones) */
+    bool (*register_routes)(void *httpd_handle, void *user_ctx);
+    void (*on_stop)(void *user_ctx);
+    void *user_ctx;
+} mp_portal_app_t;
+
+bool mp_transfer_http_start_custom(bool prefer_hotspot, const mp_portal_app_t *app);
+void mp_transfer_http_stop_tag(const char *tag);
+const char *mp_transfer_http_active_tag(void);
+bool mp_transfer_http_check_auth(void *httpd_req);
+int mp_transfer_http_send_gzip_html(void *httpd_req, const char *gz, size_t len);
+bool mp_transfer_http_read_body(void *httpd_req, void *dst, size_t max_len, size_t *out_len);
+
 /* Shared allocation bound for HTTP /api/list and BLE LIST. */
 size_t mp_transfer_list_capacity(void);
 /* Returns zero instead of publishing a truncated list. */

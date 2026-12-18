@@ -20,13 +20,13 @@
 
 /* Pocket industrial dark surface tokens */
 #define XZ_C_CARD       MP_C_CARD
-#define XZ_C_CARD_DEEP  mp_rgb565_rgb(0x11, 0x12, 0x14)
+#define XZ_C_CARD_DEEP  MP_C_PAGE
 #define XZ_C_BORDER     MP_C_GRAY5
 #define XZ_C_ACCENT     MP_C_ORANGE /* #FF4C01 */
-#define XZ_C_ACC_LOW    mp_rgb565_rgb(0x33, 0x1C, 0x12)
-#define XZ_C_OK_LOW     mp_rgb565_rgb(0x14, 0x29, 0x1C)
+#define XZ_C_ACC_LOW    MP_C_ACCENT_LOW
+#define XZ_C_OK_LOW     MP_C_OK_LOW
 #define XZ_C_ERR_LOW    mp_rgb565_rgb(0x32, 0x16, 0x16)
-#define XZ_C_ERR_TXT    mp_rgb565_rgb(0xFF, 0x7A, 0x75)
+#define XZ_C_ERR_TXT    MP_C_DANGER_TEXT
 
 typedef enum {
     XZ_UI_NO_WIFI = 0,
@@ -445,7 +445,7 @@ static void xz_render_ready(mp_canvas_t *fb, const mp_sensors_t *s, uint32_t ani
     /* Big central pulsing orange Voice Mic button */
     mp_gfx_fill_round_rect(fb, k_voice.x, k_voice.y, k_voice.w, k_voice.h, MP_RADIUS_CARD_L, XZ_C_CARD);
     mp_gfx_stroke_round_rect(fb, k_voice.x, k_voice.y, k_voice.w, k_voice.h,
-                             MP_RADIUS_CARD_L, 1, XZ_C_BORDER, 255);
+                             MP_RADIUS_CARD_L, 1, XZ_C_BORDER, MP_BORDER_FLOAT_A);
 
     float pulse = 0.5f + 0.5f * mp_sinf((float)(anim_ms % 2200u) * (6.2831853f / 2200.0f));
     mp_gfx_fill_circle(fb, 68.0f, 148.0f, 27.0f + pulse * 6.5f,
@@ -466,7 +466,7 @@ static void xz_render_ready(mp_canvas_t *fb, const mp_sensors_t *s, uint32_t ani
 
     /* Latest conversation preview card (cleanly clipped) */
     mp_gfx_fill_round_rect(fb, 20, 198, 440, 76, 18, XZ_C_CARD_DEEP);
-    mp_gfx_stroke_round_rect(fb, 20, 198, 440, 76, 18, 1, XZ_C_BORDER, 255);
+    mp_gfx_stroke_round_rect(fb, 20, 198, 440, 76, 18, 1, XZ_C_BORDER, MP_BORDER_CARD_A);
 
     mp_rect_t saved = fb->clip;
     mp_canvas_set_clip(fb, 30, 202, 420, 68);
@@ -569,6 +569,7 @@ static void xz_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
         for (int i=0; i<3; ++i) {
             int y = 106+i*60;
             mp_gfx_fill_round_rect(fb,32,y,416,52,18,XZ_C_CARD);
+            mp_gfx_stroke_round_rect(fb,32,y,416,52,18,1,XZ_C_BORDER,MP_BORDER_CARD_A);
             mp_font_draw(fb,MP_FONT_SM,50,y+15,tips[i][en ? 1 : 0],MP_C_TEXT,255);
         }
         mp_font_draw_aligned(fb,MP_FONT_SM,20,289,440,MP_ALIGN_CENTER,
@@ -581,6 +582,8 @@ static void xz_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
         for (int i = 0; i < MP_MCP_TOOL_COUNT; i++) {
             mp_box_t box = xz_tool_box(i);
             mp_gfx_fill_round_rect(fb, box.x, box.y, box.w, box.h, MP_RADIUS_CARD_S, XZ_C_CARD);
+            mp_gfx_stroke_round_rect(fb, box.x, box.y, box.w, box.h, MP_RADIUS_CARD_S, 1,
+                                     XZ_C_BORDER, MP_BORDER_CARD_A);
             mp_box_t line = {box.x + 12, box.y + 4, box.w - 24, 28};
             mp_ui_label(fb, line, MP_FONT_SM, MP_ALIGN_LEFT, xz_tool_tip(i, en), MP_C_TEXT);
             line.y += 28;

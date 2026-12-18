@@ -27,28 +27,29 @@ set(MOSAICO_PRODUCT_MIGRATION_480_GATES ON)
 
 # Locate shared setup without copying its implementation into each product.
 # Explicit external paths remain subject to the helper's development gate.
-set(_mosaico_setup_root "${CMAKE_CURRENT_LIST_DIR}/third_party/esp-mosaico-framework")
-if(MOSAICO_FRAMEWORK_ROOT)
-    set(_mosaico_setup_root "${MOSAICO_FRAMEWORK_ROOT}")
+set(_mosaico_setup_root "${CMAKE_CURRENT_LIST_DIR}/third_party/mosaico-idea-sdk")
+if(MOSAICO_IDEA_SDK_ROOT)
+    set(_mosaico_setup_root "${MOSAICO_IDEA_SDK_ROOT}")
 elseif(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../cmake/mosaico_product_setup.cmake")
     set(_mosaico_setup_root "${CMAKE_CURRENT_LIST_DIR}/../..")
-elseif(MOSAICO_DEVELOPMENT_EXTERNAL_FRAMEWORK AND
+elseif(MOSAICO_DEVELOPMENT_EXTERNAL_SDK AND
        NOT EXISTS "${_mosaico_setup_root}/cmake/mosaico_product_setup.cmake" AND
-       DEFINED ENV{MOSAICO_FRAMEWORK_ROOT})
-    set(_mosaico_setup_root "$ENV{MOSAICO_FRAMEWORK_ROOT}")
+       DEFINED ENV{MOSAICO_IDEA_SDK_ROOT} AND
+       NOT "$ENV{MOSAICO_IDEA_SDK_ROOT}" STREQUAL "")
+    set(_mosaico_setup_root "$ENV{MOSAICO_IDEA_SDK_ROOT}")
 endif()
 if(NOT EXISTS "${_mosaico_setup_root}/cmake/mosaico_product_setup.cmake")
     message(FATAL_ERROR
-        "No ESP-Mosaico Framework baseline was found. Initialize the pinned "
-        "third_party/esp-mosaico-framework with git submodule update --init --recursive, "
-        "or set MOSAICO_FRAMEWORK_ROOT and MOSAICO_DEVELOPMENT_EXTERNAL_FRAMEWORK=ON "
+        "No Mosaico IDEA SDK checkout was found. Initialize the pinned "
+        "third_party/mosaico-idea-sdk with git submodule update --init --recursive, "
+        "or set MOSAICO_IDEA_SDK_ROOT and MOSAICO_DEVELOPMENT_EXTERNAL_SDK=ON "
         "for joint development.")
 endif()
 include("${_mosaico_setup_root}/cmake/mosaico_product_setup.cmake")
-if(MOSAICO_DEVELOPMENT_EXTERNAL_FRAMEWORK)
+if(MOSAICO_DEVELOPMENT_EXTERNAL_SDK)
     # IDF resolves manifests by physical path. Keep vendor overrides stable
     # across both dependency passes even through aliases such as macOS /tmp.
-    get_filename_component(MOSAICO_FRAMEWORK_ROOT "${MOSAICO_FRAMEWORK_ROOT}" REALPATH)
+    get_filename_component(MOSAICO_IDEA_SDK_ROOT "${MOSAICO_IDEA_SDK_ROOT}" REALPATH)
 endif()
 
 # Keep generated configuration inside the selected build directory. A fresh
@@ -59,7 +60,7 @@ if(NOT DEFINED SDKCONFIG AND "$ENV{SDKCONFIG}" STREQUAL "")
 endif()
 # Select tracked defaults; an inherited environment must not change the build.
 set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
-if(NOT MOSAICO_DEVELOPMENT_EXTERNAL_FRAMEWORK)
+if(NOT MOSAICO_DEVELOPMENT_EXTERNAL_SDK)
     # A successful product gitlink verification must also identify every BSP
     # source compiled by the release. External BSP escape hatches belong only
     # to the explicitly labelled joint-development mode above.
@@ -67,35 +68,37 @@ if(NOT MOSAICO_DEVELOPMENT_EXTERNAL_FRAMEWORK)
 endif()
 # Move XiaoZhi MQTT client task stack (6 KiB) to PSRAM; verified zero direct NVS/Flash calls.
 set(MOSAICO_MQTT_TASK_STACK_IN_PSRAM ON)
-# Newer framework profiles opt out of setup screens by default.
+# Compress embedded GSP system bundle (.app.gspb -> .app.gspz, zlib) and inflate
+# bit-for-bit into 64-byte-aligned PSRAM via ROM miniz at UI start-up (~1.0 MiB Flash saved).
+set(MOSAICO_GSP_COMPRESS_BUNDLE ON)
+# Store subsetted 6,653-codepoint SourceHanSansSC OTF in `font` (1.25 MiB vs 3.56 MiB GFB1),
+# rasterized on demand via trimmed FreeType over zero-copy flash mmap + tiny 17 KiB GSPZ fallback.
+set(MOSAICO_GSP_DYNAMIC_FONT ON)
+# Newer SDK profiles opt out of setup screens by default.
 set(MOSAICO_WITH_WIFI_SETUP_UI ON CACHE BOOL "Pocket Wi-Fi settings" FORCE)
 set(MOSAICO_WITH_XIAOZHI_SETUP_UI ON CACHE BOOL "Pocket voice activation" FORCE)
-include("${MOSAICO_FRAMEWORK_ROOT}/cmake/mosaico_baseline.cmake")
+include("${MOSAICO_IDEA_SDK_ROOT}/cmake/mosaico_baseline.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/tools/cmake/app_catalog.cmake")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-include("${MOSAICO_FRAMEWORK_ROOT}/cmake/mosaico_retained_recovery_flash_guard.cmake")
+include("${MOSAICO_IDEA_SDK_ROOT}/cmake/mosaico_retained_recovery_flash_guard.cmake")
 project(mosaico_mosaico_pocket)
-
-# Apply build-private ESP32-S31 DVP camera, video, sensor, I2C, and soft-reset
-# patches into the build directory without modifying shared SDK checkouts.
-include("${CMAKE_CURRENT_LIST_DIR}/tools/cmake/build_patches.cmake")
 
 # Check that this application satisfies the esp-mosaico-utils Recovery
 # contract (layout 2m-v2). Routine installation uses `mosaico.py iris
 # app-update`, which leaves the retained Recovery intact.
-include("${MOSAICO_FRAMEWORK_ROOT}/cmake/mosaico_recovery_image.cmake")
+include("${MOSAICO_IDEA_SDK_ROOT}/cmake/mosaico_recovery_image.cmake")
 mosaico_add_recovery_image()
 
 # Package every manifest-declared asset into the dedicated mmap partition and
 # fail the build when the linked application or static internal RAM exceeds
 # the product's declared hard budget.
-include("${MOSAICO_FRAMEWORK_ROOT}/cmake/mosaico_product_artifacts.cmake")
+include("${MOSAICO_IDEA_SDK_ROOT}/cmake/mosaico_product_artifacts.cmake")
 mosaico_configure_product_artifacts("${CMAKE_CURRENT_LIST_DIR}/product.json")
 
 # `system-update-bundle` for `mosaico.py iris system-update`: partition table,
 # application and the product_assets image when the product declares assets.
-include("${MOSAICO_FRAMEWORK_ROOT}/cmake/mosaico_system_update.cmake")
+include("${MOSAICO_IDEA_SDK_ROOT}/cmake/mosaico_system_update.cmake")
 # Use the active IDF environment on a fresh checkout, without overriding an
 # explicitly selected ESP-Iris interpreter or relying on a prior CMake cache.
 if(NOT DEFINED ESP_IRIS_PYTHON AND NOT DEFINED ENV{ESP_IRIS_PYTHON})

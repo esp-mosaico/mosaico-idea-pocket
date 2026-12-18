@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mp_transfer_http.h"
+#include "mp_assets.h"
 #include "mp_storage_nand.h"
 #include "mp_transfer_media.h"
 
@@ -117,9 +118,15 @@ static mosaico_board_network_session_ap_t s_ap_session = MOSAICO_BOARD_NETWORK_S
 static bool s_ap_requested = false;
 static mp_transfer_http_status_t s_status;
 
-extern const char k_portal_html[] asm("_binary_pocket_share_html_start");
-extern const char k_shortcut[] asm("_binary_pocket_shortcut_start");
-extern const char k_shortcut_end[] asm("_binary_pocket_shortcut_end");
+static bool s_custom_active = false;
+static char s_custom_tag[24];
+static void (*s_custom_on_stop)(void *user_ctx) = NULL;
+static void *s_custom_user_ctx = NULL;
+
+extern const char k_portal_html_gz[] asm("_binary_pocket_share_html_gz_start");
+extern const char k_portal_html_gz_end[] asm("_binary_pocket_share_html_gz_end");
+extern const uint8_t k_shortcut_z[] asm("_binary_pocket_shortcut_z_start");
+extern const uint8_t k_shortcut_z_end[] asm("_binary_pocket_shortcut_z_end");
 static char s_key[33];
 static atomic_bool s_stopping;
 
@@ -195,13 +202,27 @@ static esp_err_t join_session(httpd_req_t *req)
 static esp_err_t handle_shortcut(httpd_req_t *req)
 {
     if (offered_file(req) || !hotspot_peer(req) || !portal_host(req)) return httpd_resp_send_404(req);
+    size_t zlen = (size_t)(k_shortcut_z_end - k_shortcut_z);
+    if (zlen <= 8u) return httpd_resp_send_500(req);
+    uint32_t raw_size = 0u, adler = 0u;
+    memcpy(&raw_size, k_shortcut_z + 0, 4u);
+    memcpy(&adler, k_shortcut_z + 4, 4u);
+    if (raw_size == 0u || raw_size > 256u * 1024u) return httpd_resp_send_500(req);
+    uint8_t *buf = (uint8_t *)mp_asset_alloc_psram(raw_size);
+    if (!buf) return httpd_resp_send_500(req);
+    if (!mp_zlib_inflate(k_shortcut_z + 8, zlen - 8u, buf, raw_size, adler)) {
+        mp_asset_free(buf);
+        return httpd_resp_send_500(req);
+    }
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(req, "Content-Disposition",
                        "attachment; filename=\"SendToPocket.shortcut\"; "
                        "filename*=UTF-8''%E5%8F%91%E5%88%B0%20Pocket.shortcut");
-    return httpd_resp_send(req, k_shortcut, k_shortcut_end - k_shortcut);
+    esp_err_t err = httpd_resp_send(req, (const char *)buf, (ssize_t)raw_size);
+    mp_asset_free(buf);
+    return err;
 }
 
 static bool authorized(httpd_req_t *req)
@@ -323,7 +344,8 @@ static esp_err_t handle_root(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Content-Security-Policy",
                        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
                        "img-src blob:; media-src blob:; connect-src 'self'");
-    return httpd_resp_sendstr(req, k_portal_html);
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    return httpd_resp_send(req, k_portal_html_gz, k_portal_html_gz_end - k_portal_html_gz);
 }
 
 static esp_err_t handle_api_list(httpd_req_t *req)
@@ -494,7 +516,8 @@ static esp_err_t handle_upload(httpd_req_t *req)
 
 static bool start_http(bool prefer_hotspot, const char *file)
 {
-    if (s_server && (prefer_hotspot != s_ap_requested || file || httpd_get_global_user_ctx(s_server)))
+    if (s_custom_active ||
+        (s_server && (prefer_hotspot != s_ap_requested || file || httpd_get_global_user_ctx(s_server))))
         mp_transfer_http_stop();
     if (prefer_hotspot && !s_ap_requested) {
         mosaico_board_network_session_ap_t sess = MOSAICO_BOARD_NETWORK_SESSION_AP_INVALID;
@@ -587,6 +610,12 @@ static bool start_http(bool prefer_hotspot, const char *file)
 
 void mp_transfer_http_stop(void)
 {
+    void (*on_stop)(void *) = s_custom_active ? s_custom_on_stop : NULL;
+    void *stop_ctx = s_custom_active ? s_custom_user_ctx : NULL;
+    s_custom_active = false;
+    s_custom_tag[0] = '\0';
+    s_custom_on_stop = NULL;
+    s_custom_user_ctx = NULL;
     atomic_store(&s_stopping, true);
     if (s_server) {
         (void)httpd_stop(s_server);
@@ -615,6 +644,109 @@ void mp_transfer_http_stop(void)
     s_status.ap_ssid[0] = '\0';
     s_status.ap_pass[0] = '\0';
     portEXIT_CRITICAL(&s_http_mux);
+    if (on_stop) on_stop(stop_ctx);
+}
+
+bool mp_transfer_http_start_custom(bool prefer_hotspot, const mp_portal_app_t *app)
+{
+    if (!app || !app->tag || !app->tag[0] || !app->register_routes || app->max_routes == 0u) return false;
+    mp_transfer_http_stop();
+    if (prefer_hotspot) {
+        mosaico_board_network_session_ap_t sess = MOSAICO_BOARD_NETWORK_SESSION_AP_INVALID;
+        if (mosaico_board_network_session_ap_open(&sess) != ESP_OK ||
+            sess == MOSAICO_BOARD_NETWORK_SESSION_AP_INVALID) return false;
+        s_ap_session = sess;
+        s_ap_requested = true;
+    }
+    if (s_rt_lease == MOSAICO_BOARD_NETWORK_REALTIME_LEASE_INVALID) {
+        s_rt_lease = mosaico_board_network_realtime_lease_acquire();
+    }
+    atomic_store(&s_stopping, false);
+    new_key();
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.server_port = prefer_hotspot ? MP_TRANSFER_PORTAL_PORT : MP_TRANSFER_HTTP_PORT;
+    cfg.ctrl_port = (uint16_t)(32768u + 88u);
+    cfg.stack_size = 12288u;
+    cfg.recv_wait_timeout = 2u;
+    cfg.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    cfg.max_req_hdr_len = 2048;
+    cfg.task_priority = 4u;
+    cfg.core_id = 0;
+    cfg.max_open_sockets = app->multi_client ? 6u : 4u;
+    cfg.max_uri_handlers = (uint16_t)(app->max_routes + (prefer_hotspot ? 2u : 0u));
+    cfg.lru_purge_enable = true;
+    cfg.uri_match_fn = httpd_uri_match_wildcard;
+    if (httpd_start(&s_server, &cfg) != ESP_OK) {
+        s_server = NULL;
+        mp_transfer_http_stop();
+        return false;
+    }
+    s_custom_active = true;
+    snprintf(s_custom_tag, sizeof(s_custom_tag), "%s", app->tag);
+    s_custom_on_stop = app->on_stop;
+    s_custom_user_ctx = app->user_ctx;
+    if (!app->register_routes(s_server, app->user_ctx)) {
+        mp_transfer_http_stop();
+        return false;
+    }
+    if (prefer_hotspot) {
+        static const httpd_uri_t join_u = { .uri = "/api/session", .method = HTTP_POST, .handler = join_session };
+        static const httpd_uri_t redir_u = { .uri = "/*", .method = HTTP_GET, .handler = portal_redirect };
+        if (httpd_register_uri_handler(s_server, &join_u) != ESP_OK ||
+            httpd_register_uri_handler(s_server, &redir_u) != ESP_OK) {
+            mp_transfer_http_stop();
+            return false;
+        }
+    }
+    refresh_urls_unlocked(true);
+    return s_server != NULL;
+}
+
+void mp_transfer_http_stop_tag(const char *tag)
+{
+    if (tag && s_custom_active && strcmp(s_custom_tag, tag) == 0) mp_transfer_http_stop();
+}
+
+const char *mp_transfer_http_active_tag(void)
+{
+    if (s_custom_active) return s_custom_tag;
+    return s_server ? "vault" : "";
+}
+
+bool mp_transfer_http_check_auth(void *httpd_req)
+{
+    return httpd_req ? authorized((httpd_req_t *)httpd_req) : false;
+}
+
+int mp_transfer_http_send_gzip_html(void *httpd_req, const char *gz, size_t len)
+{
+    httpd_req_t *req = (httpd_req_t *)httpd_req;
+    if (!req || !gz || len == 0u) return ESP_FAIL;
+    if (s_ap_requested) {
+        if (!portal_host(req)) return portal_redirect(req);
+        if (!hotspot_peer(req)) return httpd_resp_send_404(req);
+    }
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "Content-Security-Policy",
+                       "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                       "img-src blob: data:; connect-src 'self'");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    return httpd_resp_send(req, gz, (ssize_t)len);
+}
+
+bool mp_transfer_http_read_body(void *httpd_req, void *dst, size_t max_len, size_t *out_len)
+{
+    httpd_req_t *req = (httpd_req_t *)httpd_req;
+    if (out_len) *out_len = 0u;
+    if (!req || !dst || req->content_len > max_len) return false;
+    if (req->content_len == 0u) return true;
+    if (!receive_upload(req, dst, req->content_len)) return false;
+    if (out_len) *out_len = req->content_len;
+    return true;
 }
 
 void mp_transfer_http_poll(void)
@@ -634,9 +766,14 @@ void mp_transfer_http_get_status(mp_transfer_http_status_t *out)
 #else /* Host simulator stub */
 
 static mp_transfer_http_status_t s_sim_http;
+static bool s_sim_custom = false;
+static char s_sim_tag[24];
+static void (*s_sim_on_stop)(void *) = NULL;
+static void *s_sim_stop_ctx = NULL;
 
 static bool start_http(bool prefer_hotspot, const char *file)
 {
+    mp_transfer_http_stop();
     memset(&s_sim_http, 0, sizeof(s_sim_http));
     if (file) snprintf(s_sim_http.last_file, sizeof(s_sim_http.last_file), "%s", file);
     s_sim_http.running = true;
@@ -660,7 +797,46 @@ static bool start_http(bool prefer_hotspot, const char *file)
 
 void mp_transfer_http_stop(void)
 {
+    void (*on_stop)(void *) = s_sim_custom ? s_sim_on_stop : NULL;
+    void *ctx = s_sim_custom ? s_sim_stop_ctx : NULL;
+    s_sim_custom = false;
+    s_sim_tag[0] = '\0';
+    s_sim_on_stop = NULL;
+    s_sim_stop_ctx = NULL;
     memset(&s_sim_http, 0, sizeof(s_sim_http));
+    if (on_stop) on_stop(ctx);
+}
+
+bool mp_transfer_http_start_custom(bool prefer_hotspot, const mp_portal_app_t *app)
+{
+    if (!app || !app->tag || !app->tag[0]) return false;
+    if (!start_http(prefer_hotspot, NULL)) return false;
+    s_sim_custom = true;
+    snprintf(s_sim_tag, sizeof(s_sim_tag), "%s", app->tag);
+    s_sim_on_stop = app->on_stop;
+    s_sim_stop_ctx = app->user_ctx;
+    return true;
+}
+
+void mp_transfer_http_stop_tag(const char *tag)
+{
+    if (tag && s_sim_custom && strcmp(s_sim_tag, tag) == 0) mp_transfer_http_stop();
+}
+
+const char *mp_transfer_http_active_tag(void)
+{
+    if (s_sim_custom) return s_sim_tag;
+    return s_sim_http.running ? "vault" : "";
+}
+
+bool mp_transfer_http_check_auth(void *httpd_req) { (void)httpd_req; return true; }
+int mp_transfer_http_send_gzip_html(void *httpd_req, const char *gz, size_t len)
+{
+    (void)httpd_req; (void)gz; (void)len; return 0;
+}
+bool mp_transfer_http_read_body(void *httpd_req, void *dst, size_t max_len, size_t *out_len)
+{
+    (void)httpd_req; (void)dst; (void)max_len; if (out_len) *out_len = 0u; return false;
 }
 
 void mp_transfer_http_poll(void) {}

@@ -58,6 +58,11 @@ typedef enum {
     MP_ICO_SETTINGS,
     MP_ICO_CUBE,
     MP_ICO_SUPERCAR,
+    MP_ICO_BADGE,
+    MP_ICO_RADIO,
+    MP_ICO_UNDERCOVER,
+    MP_ICO_NETTEST,
+    MP_ICO_NETEASE,
     MP_ICO_COUNT
 } mp_icon_id_t;
 
@@ -66,6 +71,8 @@ void mp_icon_draw_medallion(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int
 /* Toggle/draw the seasonal Santa hat overlay on app medallion icons (Christmas Day). */
 void mp_icons_set_christmas(bool enabled);
 void mp_icon_draw_santa_hat(mp_canvas_t *c, int cx, int cy, int diameter);
+/* Release the lazy-inflated PSRAM icon RLE buffer (safe to call repeatedly). */
+void mp_icons_deinit(void);
 
 /* Draw monochrome / orange glyph only (used inside Control Center circles & tabs). */
 void mp_icon_draw_glyph(mp_canvas_t *c, mp_icon_id_t id, int cx, int cy, int size,

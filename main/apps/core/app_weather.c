@@ -16,6 +16,7 @@
  *    5-hour forecast temperature curve, and R60-safe flat bottom hardware bar.
  */
 #include "mp_apps_decl.h"
+#include "mp_assets.h"
 #include "mp_compact_ui.h"
 #include "mp_audio.h"
 #include "mp_earth_tex.h"
@@ -203,6 +204,7 @@ typedef struct {
     uint16_t cloud_scale_q8; /* procedural cloud opacity scaled by live cloud_cover */
     bool user_picked;
     bool prev_online;
+    uint8_t *earth_idx;      /* PSRAM-inflated 320x160 palette index, freed in we_exit */
 
 #ifndef MP_UI_INSPECT
     /* On-demand PSRAM globe backdrop cache (no stars/beacons, freed in we_exit). */
@@ -533,6 +535,13 @@ static void we_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
     weather_state_t *st = (weather_state_t *)state;
     if (!st) return;
     memset(st, 0, sizeof(*st));
+    st->earth_idx = (uint8_t *)mp_asset_alloc_psram(MP_EARTH_TEX_PIXELS);
+    if (st->earth_idx &&
+        !mp_zlib_inflate(mp_earth_tex_idx_z, sizeof(mp_earth_tex_idx_z),
+                         st->earth_idx, MP_EARTH_TEX_PIXELS, MP_EARTH_TEX_IDX_ADLER32)) {
+        mp_asset_free(st->earth_idx);
+        st->earth_idx = NULL;
+    }
     we_build_cloud_and_city_maps(st);
 
     bool online = we_is_online(ctx);
@@ -568,19 +577,17 @@ static void we_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
 static void we_exit(mp_ctx_t *ctx, void *state)
 {
     (void)ctx;
-#ifndef MP_UI_INSPECT
     weather_state_t *st = (weather_state_t *)state;
-    if (st && st->globe_cache) {
-#ifdef ESP_PLATFORM
-        heap_caps_free(st->globe_cache);
-#else
-        free(st->globe_cache);
+    if (st) {
+        mp_asset_free(st->earth_idx);
+        st->earth_idx = NULL;
+#ifndef MP_UI_INSPECT
+        if (st->globe_cache) {
+            mp_asset_free(st->globe_cache);
+            st->globe_cache = NULL;
+        }
 #endif
-        st->globe_cache = NULL;
     }
-#else
-    (void)state;
-#endif
     mp_weather_net_stop();
 }
 
@@ -999,10 +1006,11 @@ static inline __attribute__((always_inline)) uint16_t we_shade_earth_q8(
 
     uint32_t row0 = (ty0 << 8) + (ty0 << 6); /* ty0 * 320 */
     uint32_t row1 = (ty1 << 8) + (ty1 << 6);
-    uint8_t i00 = mp_earth_tex_idx[row0 + tx0];
-    uint8_t i10 = mp_earth_tex_idx[row0 + tx1];
-    uint8_t i01 = mp_earth_tex_idx[row1 + tx0];
-    uint8_t i11 = mp_earth_tex_idx[row1 + tx1];
+    const uint8_t *eidx = st->earth_idx;
+    uint8_t i00 = eidx[row0 + tx0];
+    uint8_t i10 = eidx[row0 + tx1];
+    uint8_t i01 = eidx[row1 + tx0];
+    uint8_t i11 = eidx[row1 + tx1];
 
     uint32_t rb, sg;
     if (i00 == i10 && i00 == i01 && i00 == i11) {
@@ -1218,7 +1226,7 @@ static void we_render_stars(const weather_state_t *st, mp_canvas_t *fb, uint32_t
 static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
                                    uint32_t c_off1, uint32_t c_off2)
 {
-    if (!fb || !fb->pixels) return;
+    if (!fb || !fb->pixels || !st->earth_idx) return;
 
     const float R = st->cur_radius;
     const float inv_r = 1.0f / R;

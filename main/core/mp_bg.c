@@ -35,7 +35,8 @@ bool mp_bg_any_active(const mp_bg_t *bg)
 {
     if (!bg) return false;
     return bg->timer_running || bg->timer_paused || bg->sw_running || bg->sw_elapsed_ms ||
-           bg->pomo_phase != MP_POMO_IDLE || bg->noise_playing || bg->noise_paused;
+           bg->pomo_phase != MP_POMO_IDLE || bg->noise_playing || bg->noise_paused ||
+           bg->radio_playing || bg->radio_paused || bg->ncm_playing || bg->ncm_paused;
 }
 
 void mp_bg_push_alert(mp_bg_t *bg, const mp_store_t *store, const mp_sensors_t *sensors,
@@ -437,6 +438,8 @@ void mp_bg_pomo_reset(mp_bg_t *bg)
 void mp_bg_noise_start(mp_bg_t *bg, uint8_t minutes)
 {
     if (!bg) return;
+    if (bg->radio_playing) { bg->radio_playing = false; bg->radio_paused = true; bg->radio_cmd = 2u; }
+    if (bg->ncm_playing) { bg->ncm_playing = false; bg->ncm_paused = true; bg->ncm_cmd = 2u; }
     bg->noise_playing = true;
     bg->noise_paused = false;
     bg->noise_total_ms = (uint32_t)minutes * 60000u;
@@ -448,6 +451,16 @@ void mp_bg_noise_toggle(mp_bg_t *bg)
     if (!bg || (!bg->noise_playing && !bg->noise_paused)) return;
     bg->noise_paused = bg->noise_playing;
     bg->noise_playing = !bg->noise_playing;
+    if (bg->noise_playing && bg->radio_playing) {
+        bg->radio_playing = false;
+        bg->radio_paused = true;
+        bg->radio_cmd = 2u;
+    }
+    if (bg->noise_playing && bg->ncm_playing) {
+        bg->ncm_playing = false;
+        bg->ncm_paused = true;
+        bg->ncm_cmd = 2u;
+    }
 }
 
 void mp_bg_noise_stop(mp_bg_t *bg)
@@ -455,4 +468,84 @@ void mp_bg_noise_stop(mp_bg_t *bg)
     if (!bg) return;
     bg->noise_playing = bg->noise_paused = false;
     bg->noise_rem_ms = 0;
+}
+
+void mp_bg_radio_set(mp_bg_t *bg, bool playing, bool paused, const char *station)
+{
+    if (!bg) return;
+    bg->radio_playing = playing;
+    bg->radio_paused = !playing && paused;
+    if (playing && bg->noise_playing) {
+        bg->noise_playing = false;
+        bg->noise_paused = true;
+    }
+    if (playing && (bg->ncm_playing || bg->ncm_paused)) {
+        bg->ncm_playing = bg->ncm_paused = false;
+        bg->ncm_cmd = 3u;
+    }
+    if (station) snprintf(bg->radio_station, sizeof(bg->radio_station), "%s", station);
+}
+
+void mp_bg_radio_toggle(mp_bg_t *bg)
+{
+    if (!bg || (!bg->radio_playing && !bg->radio_paused)) return;
+    bg->radio_paused = bg->radio_playing;
+    bg->radio_playing = !bg->radio_playing;
+    bg->radio_cmd = bg->radio_playing ? 1u : 2u;
+    if (bg->radio_playing && bg->noise_playing) {
+        bg->noise_playing = false;
+        bg->noise_paused = true;
+    }
+    if (bg->radio_playing && (bg->ncm_playing || bg->ncm_paused)) {
+        bg->ncm_playing = bg->ncm_paused = false;
+        bg->ncm_cmd = 3u;
+    }
+}
+
+void mp_bg_radio_stop(mp_bg_t *bg)
+{
+    if (!bg) return;
+    bg->radio_playing = bg->radio_paused = false;
+    bg->radio_cmd = 3u;
+    bg->radio_station[0] = '\0';
+}
+
+void mp_bg_ncm_set(mp_bg_t *bg, bool playing, bool paused, const char *title)
+{
+    if (!bg) return;
+    bg->ncm_playing = playing;
+    bg->ncm_paused = !playing && paused;
+    if (playing && bg->noise_playing) {
+        bg->noise_playing = false;
+        bg->noise_paused = true;
+    }
+    if (playing && (bg->radio_playing || bg->radio_paused)) {
+        bg->radio_playing = bg->radio_paused = false;
+        bg->radio_cmd = 3u;
+    }
+    if (title) snprintf(bg->ncm_title, sizeof(bg->ncm_title), "%s", title);
+}
+
+void mp_bg_ncm_toggle(mp_bg_t *bg)
+{
+    if (!bg || (!bg->ncm_playing && !bg->ncm_paused)) return;
+    bg->ncm_paused = bg->ncm_playing;
+    bg->ncm_playing = !bg->ncm_playing;
+    bg->ncm_cmd = bg->ncm_playing ? 1u : 2u;
+    if (bg->ncm_playing && bg->noise_playing) {
+        bg->noise_playing = false;
+        bg->noise_paused = true;
+    }
+    if (bg->ncm_playing && (bg->radio_playing || bg->radio_paused)) {
+        bg->radio_playing = bg->radio_paused = false;
+        bg->radio_cmd = 3u;
+    }
+}
+
+void mp_bg_ncm_stop(mp_bg_t *bg)
+{
+    if (!bg) return;
+    bg->ncm_playing = bg->ncm_paused = false;
+    bg->ncm_cmd = 3u;
+    bg->ncm_title[0] = '\0';
 }

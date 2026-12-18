@@ -213,6 +213,8 @@ bool mp_shell_init(mp_shell_t *sh, mp_store_t *store, uint8_t *arena_64k)
     sh->ctx.open_app = shell_cb_open_app;
     sh->ctx.go_home = shell_cb_go_home;
     sh->ctx.force_home = shell_cb_force_home;
+    sh->lock_active = mp_privacy_lock_on_boot(store);
+    sh->lock_pressed = -1;
     sh->ctx.pause_app = shell_cb_pause_app;
     sh->ctx.dispatch_app_mcp = shell_cb_dispatch_app_mcp;
     mp_services_start(&sh->ctx);
@@ -558,7 +560,7 @@ bool mp_shell_is_modal(const mp_shell_t *sh)
 bool mp_shell_needs_mic(const mp_shell_t *sh)
 {
     if (!sh) return false;
-    if (sh->audio.echo_recording) return true;
+    if (mp_audio_is_echo_recording(&sh->audio)) return true;
     if (sh->voice_overlay_open && sh->sensors.voice_status == 4) return true;
     if (sh->cc_open || sh->switcher_open || sh->settings_open || sh->system_covered || sh->voice_expanded) return false;
     if (sh->view == MP_SHELL_APP && sh->active_desc) {
@@ -586,6 +588,155 @@ static bool dispatch_app_input(mp_shell_t *sh, const mp_input_evt_t *ev)
     return sh->active_desc == target && accepts_app_input(sh);
 }
 
+static void shell_wake_aod(mp_shell_t *sh)
+{
+    sh->view = sh->prev_view;
+    if (mp_privacy_pin_on(sh->store)) {
+        sh->lock_active = true;
+        sh->lock_len = 0u;
+        sh->lock_pressed = -1;
+    }
+    sh->dirty = true;
+}
+
+static int lock_key_at(int x, int y)
+{
+    for (int r = 0; r < 4; ++r) {
+        int cy = 182 + r * 70;
+        if (y < cy - 34 || y > cy + 34) continue;
+        for (int c = 0; c < 3; ++c) {
+            int cx = 126 + c * 114;
+            int dx = x - cx, dy = y - cy;
+            if (dx * dx + dy * dy <= 36 * 36) {
+                if (r < 3) return r * 3 + c + 1;
+                if (c == 0) return -2;
+                if (c == 1) return 0;
+                return -3;
+            }
+        }
+    }
+    return -1;
+}
+
+static void lock_render(const mp_shell_t *sh, mp_canvas_t *fb)
+{
+    bool en = sh->store && sh->store->lang_en != 0u;
+    mp_canvas_clear(fb, MP_C_BG);
+
+    /* Top machined time & subtle status */
+    char hm[16];
+    snprintf(hm, sizeof(hm), "%02u:%02u", (unsigned)sh->sensors.hour, (unsigned)sh->sensors.minute);
+    mp_font_draw_aligned(fb, MP_FONT_DISP_48, 24, 18, 432, MP_ALIGN_CENTER, hm, MP_C_WHITE, 255);
+
+    bool cooled = sh->lock_until_ms != 0u && (int32_t)(sh->lock_until_ms - sh->ctx.now_ms) > 0;
+    char hint[48];
+    uint16_t hint_col = MP_C_TEXT_SEC;
+    if (cooled) {
+        unsigned rem = ((uint32_t)(sh->lock_until_ms - sh->ctx.now_ms) + 999u) / 1000u;
+        snprintf(hint, sizeof(hint), en ? "Try again in %us" : "请 %u 秒后重试", rem);
+        hint_col = MP_C_WARN;
+    } else if (sh->lock_fails > 0u && sh->lock_len == 0u) {
+        snprintf(hint, sizeof(hint), "%s", en ? "Incorrect PIN" : "密码错误，请重试");
+        hint_col = MP_C_DANGER_TEXT;
+    } else {
+        snprintf(hint, sizeof(hint), "%s", en ? "Enter Passcode" : "输入锁屏密码");
+    }
+    mp_font_draw_aligned(fb, MP_FONT_SM, 24, 74, 432, MP_ALIGN_CENTER, hint, hint_col, 255);
+
+    /* 4 tactile PIN indicator pips with subtle glow */
+    for (int i = 0; i < 4; ++i) {
+        float dx = (float)(186 + i * 36);
+        if (i < (int)sh->lock_len) {
+            mp_gfx_fill_circle(fb, dx, 118.0f, 13.0f, MP_C_ORANGE, 55);
+            mp_gfx_fill_circle(fb, dx, 118.0f, 8.0f, MP_C_ORANGE, 255);
+        } else {
+            uint16_t ring = (sh->lock_fails > 0u && sh->lock_len == 0u) ? MP_C_ERR : MP_C_GRAY4;
+            mp_gfx_stroke_circle(fb, dx, 118.0f, 8.0f, 1.8f, ring, 220);
+        }
+    }
+
+    /* Circular glass OLED keypad */
+    int lh_lg = mp_font_line_height(MP_FONT_LG);
+    int lh_sm = mp_font_line_height(MP_FONT_SM);
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            int cx = 126 + c * 114;
+            int cy = 182 + r * 70;
+            int k = (r < 3) ? (r * 3 + c + 1) : (c == 0 ? -2 : (c == 1 ? 0 : -3));
+            bool pr = (sh->lock_pressed == (int8_t)k);
+            if (k >= 0) {
+                if (pr) {
+                    mp_gfx_fill_circle(fb, (float)cx, (float)cy, 33.0f, MP_C_ORANGE, 65);
+                    mp_gfx_fill_circle(fb, (float)cx, (float)cy, 29.0f, MP_C_ORANGE, 255);
+                } else {
+                    mp_gfx_fill_circle(fb, (float)cx, (float)cy, 29.0f, mp_rgb565(0x16181Cu), 255);
+                    mp_gfx_stroke_circle(fb, (float)cx, (float)cy, 29.0f, 1.2f, MP_C_GRAY5, 130);
+                }
+                char lbl[4];
+                snprintf(lbl, sizeof(lbl), "%d", k);
+                mp_font_draw_aligned(fb, MP_FONT_LG, cx - 28, cy - lh_lg / 2, 56,
+                                     MP_ALIGN_CENTER, lbl, MP_C_WHITE, 255);
+            } else if (k == -2) {
+                uint16_t ink = (sh->lock_len > 0u) ? MP_C_TEXT : MP_C_TEXT_TER;
+                if (pr) mp_gfx_fill_circle(fb, (float)cx, (float)cy, 28.0f, MP_C_GRAY5, 180);
+                mp_font_draw_aligned(fb, MP_FONT_SM, cx - 32, cy - lh_sm / 2, 64,
+                                     MP_ALIGN_CENTER, en ? "CLR" : "清空", ink, 255);
+            } else {
+                uint16_t ink = (sh->lock_len > 0u) ? MP_C_TEXT : MP_C_TEXT_TER;
+                if (pr) mp_gfx_fill_circle(fb, (float)cx, (float)cy, 28.0f, MP_C_GRAY5, 180);
+                /* Crisp vector backspace glyph */
+                mp_gfx_line(fb, (float)(cx - 12), (float)cy, (float)(cx - 4), (float)(cy - 8), 2.2f, ink, 255);
+                mp_gfx_line(fb, (float)(cx - 12), (float)cy, (float)(cx - 4), (float)(cy + 8), 2.2f, ink, 255);
+                mp_gfx_line(fb, (float)(cx - 4), (float)(cy - 8), (float)(cx + 12), (float)(cy - 8), 2.2f, ink, 255);
+                mp_gfx_line(fb, (float)(cx - 4), (float)(cy + 8), (float)(cx + 12), (float)(cy + 8), 2.2f, ink, 255);
+                mp_gfx_line(fb, (float)(cx + 12), (float)(cy - 8), (float)(cx + 12), (float)(cy + 8), 2.2f, ink, 255);
+                mp_gfx_line(fb, (float)(cx + 1), (float)(cy - 4), (float)(cx + 7), (float)(cy + 4), 2.0f, ink, 255);
+                mp_gfx_line(fb, (float)(cx + 7), (float)(cy - 4), (float)(cx + 1), (float)(cy + 4), 2.0f, ink, 255);
+            }
+        }
+    }
+}
+
+static void lock_pointer(mp_shell_t *sh, bool down, int x, int y, uint32_t now_ms)
+{
+    int k = lock_key_at(x, y);
+    if (down) {
+        sh->lock_pressed = (int8_t)k;
+        sh->dirty = true;
+        return;
+    }
+    int prev = sh->lock_pressed;
+    sh->lock_pressed = -1;
+    sh->dirty = true;
+    if (prev == -1 || prev != k) return;
+    if (sh->lock_until_ms != 0u && (int32_t)(sh->lock_until_ms - now_ms) > 0) return;
+    if (k == -2) { sh->lock_len = 0u; return; }
+    if (k == -3) { if (sh->lock_len > 0u) sh->lock_len--; return; }
+    if (k >= 0 && k <= 9 && sh->lock_len < 4u) {
+        sh->lock_buf[sh->lock_len++] = (char)('0' + k);
+        if (sh->ctx.haptic) sh->ctx.haptic(&sh->ctx, MP_HAPTIC_TICK);
+        if (sh->lock_len == 4u) {
+            if (mp_privacy_verify_pin(sh->store, sh->lock_buf)) {
+                sh->lock_active = false;
+                sh->lock_len = 0u;
+                sh->lock_fails = 0u;
+                sh->lock_until_ms = 0u;
+                memset(sh->lock_buf, 0, sizeof(sh->lock_buf));
+                if (sh->ctx.haptic) sh->ctx.haptic(&sh->ctx, MP_HAPTIC_DOUBLE);
+            } else {
+                sh->lock_len = 0u;
+                sh->lock_fails++;
+                memset(sh->lock_buf, 0, sizeof(sh->lock_buf));
+                if (sh->lock_fails >= 5u) {
+                    uint32_t cd = (sh->lock_fails >= 7u) ? 300000u : (sh->lock_fails == 6u ? 60000u : 30000u);
+                    sh->lock_until_ms = now_ms + cd;
+                }
+                if (sh->ctx.haptic) sh->ctx.haptic(&sh->ctx, MP_HAPTIC_ALERT);
+            }
+        }
+    }
+}
+
 void mp_shell_on_ai_click(mp_shell_t *sh, uint32_t now_ms)
 {
     if (!sh) return;
@@ -593,8 +744,11 @@ void mp_shell_on_ai_click(mp_shell_t *sh, uint32_t now_ms)
     sh->last_activity_ms = now_ms;
 
     if (sh->view == MP_SHELL_AOD) {
-        sh->view = sh->prev_view;
-        sh->dirty = true;
+        shell_wake_aod(sh);
+        return;
+    }
+    if (sh->lock_active) {
+        if (sh->store->aod_enabled) { sh->view = MP_SHELL_AOD; sh->dirty = true; }
         return;
     }
     if (sh->bg.has_active_alert) {
@@ -669,6 +823,11 @@ void mp_shell_on_ai_double_click(mp_shell_t *sh, uint32_t now_ms)
 {
     if (!sh) return;
     if (sh->bg.has_active_alert) return;
+    if (sh->lock_active) return;
+    if (sh->view == MP_SHELL_AOD && mp_privacy_pin_on(sh->store)) {
+        shell_wake_aod(sh);
+        return;
+    }
     if (!sh->bg.has_active_alert && mp_notifications_back(sh)) return;
     sh->last_activity_ms = now_ms;
     if (sh->view == MP_SHELL_HOME && !sh->cc_open && !sh->settings_open && !sh->voice_overlay_open) {
@@ -685,6 +844,7 @@ void mp_shell_on_boot_edge(mp_shell_t *sh, bool pressed, uint32_t now_ms)
     if (!sh) return;
     sh->boot_down = pressed;
     if (sh->notices.dialog || sh->notices.open || sh->bg.has_active_alert) return;
+    if (sh->lock_active) return;
     sh->last_activity_ms = now_ms;
     if (sh->view == MP_SHELL_APP && !sh->cc_open && !sh->settings_open && !sh->app_paused) {
         mp_input_evt_t ev = {
@@ -701,10 +861,10 @@ void mp_shell_on_boot_click(mp_shell_t *sh, uint32_t now_ms)
     if (!sh->bg.has_active_alert && mp_notifications_back(sh)) return;
     sh->last_activity_ms = now_ms;
     if (sh->view == MP_SHELL_AOD) {
-        sh->view = sh->prev_view;
-        sh->dirty = true;
+        shell_wake_aod(sh);
         return;
     }
+    if (sh->lock_active) return;
     if (sh->bg.has_active_alert) {
         mp_bg_dismiss_alert(&sh->bg);
         sh->dirty = true;
@@ -775,10 +935,10 @@ void mp_shell_on_boot_double_click(mp_shell_t *sh, uint32_t now_ms)
     if (!sh->bg.has_active_alert && mp_notifications_back(sh)) return;
     sh->last_activity_ms = now_ms;
     if (sh->view == MP_SHELL_AOD) {
-        sh->view = sh->prev_view;
-        sh->dirty = true;
+        shell_wake_aod(sh);
         return;
     }
+    if (sh->lock_active) return;
     if (sh->settings_open) return;
     if (sh->view == MP_SHELL_HOME || sh->view == MP_SHELL_DESKTOP || sh->cc_open) {
         if (sh->switcher_open) sh->switcher_open = false;
@@ -795,10 +955,10 @@ void mp_shell_on_boot_hold(mp_shell_t *sh, uint32_t now_ms)
     if (!sh->bg.has_active_alert && mp_notifications_back(sh)) return;
     sh->last_activity_ms = now_ms;
     if (sh->view == MP_SHELL_AOD) {
-        sh->view = sh->prev_view;
-        sh->dirty = true;
+        shell_wake_aod(sh);
         return;
     }
+    if (sh->lock_active) return;
     if (sh->bg.has_active_alert) {
         mp_bg_dismiss_alert(&sh->bg);
         sh->dirty = true;
@@ -1085,9 +1245,12 @@ void mp_shell_pointer(mp_shell_t *sh, bool down, int16_t x, int16_t y, uint32_t 
             t->down = true;
         } else if (t->down) {
             t->down = false;
-            sh->view = sh->prev_view;
-            sh->dirty = true;
+            shell_wake_aod(sh);
         }
+        return;
+    }
+    if (sh->lock_active && !sh->bg.has_active_alert) {
+        lock_pointer(sh, down, x, y, now_ms);
         return;
     }
 
@@ -1842,7 +2005,7 @@ void mp_shell_tick(mp_shell_t *sh, uint32_t now_ms, uint32_t dt_ms)
         mp_audio_set_noise(&sh->audio, true,
                            (mp_noise_kind_t)sh->store->noise_layer_a, sh->store->noise_mix_a,
                            (mp_noise_kind_t)sh->store->noise_layer_b, sh->store->noise_mix_b, fade);
-    } else if (sh->audio.noise_on) {
+    } else if (mp_audio_is_noise_on(&sh->audio)) {
         mp_audio_set_noise(&sh->audio, false, 0, 0, 0, 0, 0.0f);
     }
 
@@ -1954,6 +2117,12 @@ void mp_shell_render(mp_shell_t *sh, mp_canvas_t *fb)
 
     if (sh->view == MP_SHELL_AOD) {
         render_aod(sh, fb);
+        sh->last_fb_clean = false;
+        sh->dirty = false;
+        return;
+    }
+    if (sh->lock_active && !sh->bg.has_active_alert) {
+        lock_render(sh, fb);
         sh->last_fb_clean = false;
         sh->dirty = false;
         return;

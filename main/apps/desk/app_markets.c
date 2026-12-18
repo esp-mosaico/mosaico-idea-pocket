@@ -54,20 +54,20 @@
 #define MKT_RGB_OFFLINE          0x6B7280u
 #define MKT_RGB_BRAND_ESP        0xE8362Du
 
-/* OLED surfaces & ink (RGB565) */
+/* OLED surfaces & ink (RGB565) — unified with Pocket neutral graphite */
 #define MKT_C_BG                 MP_C_BG
-#define MKT_C_SURFACE            mp_rgb565(0x0B0E13u)
-#define MKT_C_CARD               mp_rgb565(0x101318u)
-#define MKT_C_PILL_ON            mp_rgb565(0x252D3Au)
-#define MKT_C_PILL_BDR           mp_rgb565(0x3B475Cu)
-#define MKT_C_BORDER             mp_rgb565(0x1E2430u)
-#define MKT_C_GRID               mp_rgb565(0x171C24u)
-#define MKT_C_DASH               mp_rgb565(0x4B5563u)
-#define MKT_C_TRACK              mp_rgb565(0x222936u)
-#define MKT_C_INK                mp_rgb565(0xF5F7FAu)
-#define MKT_C_SEC                mp_rgb565(0xB8C0CCu)
-#define MKT_C_MUTED              mp_rgb565(0x7C8594u)
-#define MKT_C_QUIET              mp_rgb565(0x525A66u)
+#define MKT_C_SURFACE            MP_C_PAGE
+#define MKT_C_CARD               MP_C_CARD
+#define MKT_C_PILL_ON            MP_C_HERO
+#define MKT_C_PILL_BDR           MP_C_GRAY5
+#define MKT_C_BORDER             mp_rgb565(0x28292Bu)
+#define MKT_C_GRID               mp_rgb565(0x1C1C1Eu)
+#define MKT_C_DASH               mp_rgb565(0x4E5054u)
+#define MKT_C_TRACK              MP_C_HERO
+#define MKT_C_INK                MP_C_TEXT
+#define MKT_C_SEC                MP_C_GRAY3
+#define MKT_C_MUTED              MP_C_GRAY4
+#define MKT_C_QUIET              mp_rgb565(0x585A5Eu)
 #define MKT_C_WHITE              MP_C_WHITE
 
 typedef enum {

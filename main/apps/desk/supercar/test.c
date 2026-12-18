@@ -245,10 +245,11 @@ int main(void)
     mp_scene_t *v = &app->scene;
     shell->ctx.trigger_xiaozhi = request_voice;
     shell->sensors.voice_status = 3;
-    uint32_t zh_len, en_len;
+    uint32_t zh_len, en_len, zh_len2;
     const uint8_t *zh = mp_assets_orbit_hello(false, &zh_len);
     const uint8_t *en = mp_assets_orbit_hello(true, &en_len);
-    assert(zh && en && zh_len && en_len && en == zh + 2u * zh_len);
+    assert(zh && en && zh_len && en_len && en != zh);
+    assert(mp_assets_orbit_hello(false, &zh_len2) == zh && zh_len2 == zh_len);
     assert(zh_len != en_len || memcmp(zh, en, 2u * zh_len));
     unsigned roof_pixels[CAR_VARIANTS] = {0};
     for (int i = 0; i < CAR_VARIANTS; ++i) {
@@ -430,6 +431,7 @@ int main(void)
     assert(!c->attention && !c->mouth && voice_calls == CAR_VARIANTS + 1);
     test_motion();
     mp_shell_deinit(shell);
+    mp_assets_deinit();
     free(screen.pixels);
     free(shell);
 }

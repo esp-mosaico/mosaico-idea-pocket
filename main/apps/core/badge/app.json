@@ -1,0 +1,11 @@
+{
+  "id": 38,
+  "slug": "badge",
+  "zh": "个人工牌",
+  "en": "Badge",
+  "template": "immersive",
+  "icon": "badge",
+  "aliases": ["电子工牌", "我的名片", "名片码", "交换名片", "name card", "id card"],
+  "actions": ["status", "card", "nearby", "edit", "stop_edit", "broadcast"],
+  "service": false
+}

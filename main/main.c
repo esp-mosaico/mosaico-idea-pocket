@@ -78,7 +78,7 @@ void app_main(void)
     if (!mp_care_bind()) ESP_LOGW("product", "Care automations unavailable");
 #endif
     if (!mosaico_board_start_ex(config)) {
-        ESP_LOGE("product", "ESP-Mosaico Framework startup failed");
+        ESP_LOGE("product", "Mosaico IDEA SDK startup failed");
         return;
     }
 

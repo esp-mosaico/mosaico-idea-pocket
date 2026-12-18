@@ -19,15 +19,15 @@ Read only the relevant reference.
 
 - `main/core/`: Core engine (`mp_gfx`, `mp_assets` + ROM `tjpgd`, `mp_font`, `mp_icons`, `mp_ui`, `mp_store`, `mp_tz`, `mp_vibe`, `mp_bfans`, `mp_layout`, `mp_care_rules`, `mp_bg`, `mp_dsp`, `mp_jpeg_enc`, `mp_audio`, `mp_registry`, `mp_notify`).
 - `main/generated/`: **Machine-generated binary/bitmap tables (excluded by `.ignore`)** — `mp_fonts_data.{h,c}`, `mp_icons_data.inc`, `mp_earth_tex.h`, `mp_bfans_masks.h`. Regenerate via `tools/gen_fonts.py` / `tools/gen_icons.py`; do NOT hand-edit or grep.
-- `main/hw/`: Hardware & networking (`mp_subboards_esp.c` / `mp_subboards_sim.c`, `mp_storage_nand.c`, `mp_transfer_http.c`, `mp_transfer_ble.c`, `mp_market_net.c`, `mp_bfans_net.c`, `mp_tz_net.c`, `mp_weather_net.c`, `mp_radar_net.c`).
+- `main/hw/`: Hardware & networking (`mp_subboards_esp.c` / `mp_subboards_sim.c`, `mp_storage_nand.c`, `mp_transfer_http.c`, `mp_transfer_ble.c`, `mp_espnow.c`, `mp_radio_net.c`, `mp_nettest.c`, `mp_netease_crypto.c`, `mp_netease_parse.c`, `mp_netease_net.c`, `mp_market_net.c`, `mp_bfans_net.c`, `mp_tz_net.c`, `mp_weather_net.c`, `mp_radar_net.c`).
 - `main/shell/`: Watch-style OS shell (`mp_shell.c` incl. 4-way IMU auto-rotation, `mp_sessions.c`, `mp_home.c`, `mp_desktop.c`, `mp_control_center.c`, `mp_voice_overlay.c`).
 - `main/mcp/`: Seven product MCP tools with on-demand app actions, read-only stock queries and request-scoped camera vision. System tools come from the framework.
-- `main/apps/`: 38 apps (36 built-in + 2 component apps `cube` & `supercar`) grouped strictly by UI category (`system/`, `core/`, `desk/`, `tools/`, `games/`, `focus/`, `music/`).
-- `assets/`: 3 product asset packs (`fortune_pack.bin` `1,893,784 B`, `orbit_hello.bin` `189,534 B`, `vibe_icons.bin` `155,240 B`; `2,238,558 B` / `~2.14 MiB` raw total; `product_assets` partition `0xd10000` is `3,080,192 B` total, hard product budget `2,621,440 B`).
-- `tools/build_patches/` + `tools/cmake/build_patches.cmake`: Build-time private patches emitted into `${CMAKE_BINARY_DIR}` (keep shared ESP-IDF untouched; for `esp-mosaico-framework`, prefer build-private patches for Pocket-only workarounds, or add a clean opt-in extension + unit test in the framework when a shared gate/interface blocks a real capability).
+- `main/apps/`: 43 apps (36 built-in + 7 component apps `cube`, `supercar`, `badge`, `radio`, `undercover`, `nettest`, `netease`) grouped strictly by UI category (`system/`, `core/`, `desk/`, `tools/`, `games/`, `focus/`, `music/`).
+- `assets/`: 3 product asset packs (`fortune_pack.bin` `747,904 B` `MPFZ`, `orbit_hello.bin` `16,696 B` Opus `ORV3`, `vibe_icons.bin` `22,624 B` `VIC3`; `787,224 B` / `768.8 KiB` raw total; `product_assets` partition `0xe80000` is `1,572,864 B` / `0x180000` (`1.50 MiB`), hard product budget `1,572,864 B`).
+- Build-time driver guards & shared storage: all ESP32-S31 driver guards live in `mosaico-idea-sdk/cmake/mosaico_driver_guards.cmake` and onboard SPI-NAND LittleFS is owned by BSP `mosaico_nand_storage` (`CONFIG_MOSAICO_NAND_STORAGE_ENABLE=y`, zero product-local build patches).
 - `build_esp32s31/`, `build_sim/`, `managed_components/`: Incremental build caches — **keep for fast rebuilds** (already excluded by `.ignore`).
 
-## 2. 38-App File & Symbol Lookup Table
+## 2. 43-App File & Symbol Lookup Table
 
 | Category | 中文名 | Source File | Enum ID | Slug |
 | :--- | :--- | :--- | :--- | :--- |
@@ -69,6 +69,11 @@ Read only the relevant reference.
 | Page 6 音乐 | 声波 | `main/apps/music/app_scope.c` | `MP_APP_SCOPE` | `scope` |
 | Page 4 街机 (组件) | 魔方 | `main/apps/games/cube/app.c` | `id: 36` | `cube` |
 | Page 2 生态 (组件) | 跑车 | `main/apps/desk/supercar/app.c` | `id: 37` | `supercar` |
+| Page 1 核心 (组件) | 个人工牌 | `main/apps/core/badge/app.c` | `id: 38` | `badge` |
+| Page 6 音乐 (组件) | 城市电台 | `main/apps/music/radio/app.c` | `id: 39` | `radio` |
+| Page 4 街机 (组件) | 谁是卧底 | `main/apps/games/undercover/app.c` | `id: 40` | `undercover` |
+| Page 3 工具 (组件) | 网络测速 | `main/apps/tools/nettest/app.c` | `id: 41` | `nettest` |
+| Page 6 音乐 (组件) | 网易云 | `main/apps/music/netease/app.c` | `id: 42` | `netease` |
 
 ## 3. Fast Build, Test, Flash & Release Commands
 
@@ -96,7 +101,7 @@ Run `tools/pocket.py` from the project root (Python 3 on macOS/Linux). Use `-j N
 | `tools/pocket.py flash --device-id <ID> --endpoint <EP>` | Full checks, one guarded system update, reboot and ELF verification, crash check and boot screenshot. Add `--app-only` to OTA only `ota_0` when `model`/`font`/`product_assets` are unchanged, and `--skip-tests` if host tests already passed. |
 
 - Firmware commands preflight the runtime patches in memory before configuring IDF. If the shared framework changes, review the new setup and voice paths. Keep Wi-Fi setup and XiaoZhi activation enabled. Never skip compatibility or budget checks.
-- For the first firmware build activate ESP-IDF 6.2 (`IDF_PATH`). Subsequent builds prefer the SDK and Python recorded in the firmware cache. Set `MOSAICO_FRAMEWORK_ROOT` or `ESP_MOSAICO_VIBE` if the sibling checkouts are elsewhere.
+- For the first firmware build activate ESP-IDF 6.2 (`IDF_PATH`). Subsequent builds prefer the SDK and Python recorded in the firmware cache. Set `MOSAICO_IDEA_SDK_ROOT` or `ESP_MOSAICO_VIBE` if the sibling checkouts are elsewhere.
 - Full logs, the test bundle and `boot.png` are in the ignored `.cache/pocket/` directory. Each step replaces its own log. Use `tools/pocket.py --help` for usage.
 
 ### C. Hardware and release safeguards
@@ -111,7 +116,7 @@ Run `tools/pocket.py` from the project root (Python 3 on macOS/Linux). Use `-j N
 
 ## 4. Hard Engineering Invariants
 
-- **Budgets**: `firmware_flash <= 7,340,032 B`, `internal_ram <= 294,912 B`, `asset_flash <= 2,621,440 B`. Keep all temporary decode/network/media buffers in **PSRAM** (`MALLOC_CAP_SPIRAM`) and free on app exit (`0 B` persistent internal SRAM).
+- **Budgets**: `firmware_flash <= 11,206,656 B` (`0xab0000`, with `MOSAICO_GSP_COMPRESS_BUNDLE=ON` and `MOSAICO_GSP_DYNAMIC_FONT=ON`), `internal_ram <= 294,912 B`, `asset_flash <= 1,572,864 B` (`0x180000`). Keep all temporary decode/network/media buffers in **PSRAM** (`MALLOC_CAP_SPIRAM`) and free on app exit (`0 B` persistent internal SRAM).
 - **Large media**: Pack images/sprites/audio into `product_assets` (`assets/*.bin`) and decode on demand with ESP32-S31 silicon Mask ROM `tjpgd` (`esp32s31/rom/tjpgd.h`) instead of embedding C byte arrays in `main_app`.
 - **NVS compatibility**: Never reorder or delete fields in `mp_store_t` or `mp_app_id_t` enums; append new prefs at the end of `mp_store_t`.
-- **Never** run raw `idf.py flash/erase-flash` (blocked by `idf_ext.py` to protect retained Recovery). Keep shared ESP-IDF untouched; when an `esp-mosaico-framework` gate or interface blocks a real product feature (e.g., BLE Observer scanning), update the framework cleanly with an explicit opt-in profile and matching test rather than leaving the feature disabled.
+- **Never** run raw `idf.py flash/erase-flash` (blocked by `idf_ext.py` to protect retained Recovery). Keep shared ESP-IDF untouched; when an `mosaico-idea-sdk` gate or interface blocks a real product feature (e.g., BLE Observer scanning), update the framework cleanly with an explicit opt-in profile and matching test rather than leaving the feature disabled.

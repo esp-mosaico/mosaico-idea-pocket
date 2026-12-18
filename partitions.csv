@@ -8,10 +8,11 @@ sysmeta,        data, nvs,     0xc000,   0x14000,
 vibe_mode,      app,  test,    0x20000,  0x1c0000,
 coredump,       data, coredump,0x1e0000, 0x20000,
 # Application region (0x200000..end of flash), installed by iris system-update.
-# `model` holds one WakeNet model (384 KiB; today 291,042 B) and `font` the
-# conversation font's GSP catalog, which needs 3.72 MB (decision O13).
+# `model` holds one WakeNet model (384 KiB; today 291,042 B), `font` holds the
+# subsetted 6,653-codepoint SourceHanSansSC OTF (1,312,316 B; 1.375 MiB cap),
+# and `product_assets` holds compressed fortune/voice/icon packs (~768 KiB; 1.50 MiB cap).
 nvs,            data, nvs,     0x200000, 0x10000,
-main_app,       app,  ota_0,   0x210000, 0x700000,
-model,          data, spiffs,  0x910000, 0x60000,
-font,           data, 0x40,    0x970000, 0x3a0000,
-product_assets, data, spiffs,  0xd10000, 0x2f0000,
+main_app,       app,  ota_0,   0x210000, 0xab0000,
+model,          data, spiffs,  0xcc0000, 0x60000,
+font,           data, 0x40,    0xd20000, 0x160000,
+product_assets, data, spiffs,  0xe80000, 0x180000,

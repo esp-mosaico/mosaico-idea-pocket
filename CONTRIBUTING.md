@@ -2,11 +2,10 @@
 
 Thank you for your interest in contributing to **Mosaico Pocket**!
 
-## Dependency Note
+## Build Requirements
 
-Full ESP32-S31 firmware and host simulator/CTest builds require **ESP-Mosaico Framework v8.3.0** (`>=8.0.0 <9.0.0`, ABI v3) and **ESP-IDF 6.2** (tested with `v6.1-dev-8142-g188e3e55bb2`). Point CMake and `tools/pocket.py` to your framework checkout via `MOSAICO_FRAMEWORK_ROOT` (or place it under `third_party/esp-mosaico-framework`).
-
-Note that `esp-mosaico-framework` is not yet publicly mirrored on `github.com/esp-mosaico`; until it is published, contributors without a framework checkout can still contribute documentation, Python tooling, asset scripts, app manifests, and localized copy, verified by the repository hygiene CI workflow.
+- **Host simulator & CTest (standalone)**: runs directly with CMake + C11 compiler + FreeType + Opus (no SDK checkout required).
+- **ESP32-S31 firmware builds**: requires [**Mosaico IDEA SDK v8.8.0+**](https://github.com/esp-mosaico/mosaico-idea-sdk) (`>=8.0.0 <9.0.0`, ABI v3) and **ESP-IDF 6.2** (tested with `v6.1-dev-8142-g188e3e55bb2`). Point CMake and `tools/pocket.py` to your SDK checkout via `MOSAICO_IDEA_SDK_ROOT` (or clone it under `third_party/mosaico-idea-sdk`).
 
 ## Adding or Modifying an App
 
@@ -17,8 +16,8 @@ Read [docs/APP_DEVELOPMENT.md](./docs/APP_DEVELOPMENT.md), [docs/COMPONENTS.md](
    python3 tools/pocket.py new-app <slug> --category tools --template control --zh 示例 --en Example
    ```
    Pass `--service` and/or `--mcp` only when the app actually needs them. Never renumber existing IDs (`0..35` are immutable built-in IDs; `36..47` are allocated for component apps).
-2. Respect the shared 64 KiB PSRAM active-app state arena (`MP_APP_STATE_ARENA_BYTES`), release temporary buffers on `on_exit`, and never edit shared ESP-IDF or `esp-mosaico-framework` files in place.
-3. Run host tests and checks (requires `MOSAICO_FRAMEWORK_ROOT`):
+2. Respect the shared 64 KiB PSRAM active-app state arena (`MP_APP_STATE_ARENA_BYTES`), release temporary buffers on `on_exit`, and never edit shared ESP-IDF or `mosaico-idea-sdk` files in place.
+3. Run host tests and checks (`test` works standalone; `check` also builds ESP32-S31 firmware via `MOSAICO_IDEA_SDK_ROOT`):
    ```sh
    python3 tools/pocket.py test <slug>
    python3 tools/pocket.py test

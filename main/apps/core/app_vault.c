@@ -131,7 +131,7 @@ static void open_transfer(mp_ctx_t *ctx, vault_state_t *st, bool send)
         if (ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Select a saved file" : "请选择已保存的文件");
         return;
     }
-    if (ctx->audio && ctx->audio->echo_playing) mp_audio_echo_stop(ctx->audio);
+    if (mp_audio_echo_is_playing(ctx->audio)) mp_audio_echo_stop(ctx->audio);
     memcpy(st->outgoing, file, sizeof(file));
     st->return_tab = st->tab;
     st->photos_before_transfer = mp_hw_photo_count();
@@ -176,7 +176,7 @@ static void vault_exit(mp_ctx_t *ctx, void *state)
 {
     (void)state;
     vault_stop_sharing();
-    if (ctx && ctx->audio && ctx->audio->echo_playing) {
+    if (ctx && mp_audio_echo_is_playing(ctx->audio)) {
         mp_audio_echo_stop(ctx->audio);
     }
 }
@@ -274,7 +274,7 @@ static void vault_toggle_echo_slot(mp_ctx_t *ctx, vault_state_t *st, int slot)
             if (ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Audio unavailable" : "音频未就绪");
             return;
         }
-        if (ctx->audio->echo_playing && ctx->audio->echo_active_slot == slot) {
+        if (mp_audio_echo_is_playing(ctx->audio) && mp_audio_echo_active_slot(ctx->audio) == slot) {
             mp_audio_echo_stop(ctx->audio);
             if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         } else if (mp_hw_echo_ensure_loaded(ctx->audio, slot) &&
@@ -367,7 +367,7 @@ static void vault_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         if (ctx->open_app) ctx->open_app(ctx, MP_APP_CAMERA, 0);
         return;
     } else if (st->tab == 1u && ev->type == MP_INP_BOOT_CLICK) {
-        if (ctx->audio && ctx->audio->echo_playing) {
+        if (mp_audio_echo_is_playing(ctx->audio)) {
             mp_audio_echo_stop(ctx->audio);
             if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
             return;
@@ -933,7 +933,7 @@ static void render_tape_rack(mp_ctx_t *ctx, const vault_state_t *st, mp_canvas_t
     for (int i = 0; i < MP_ECHO_SLOTS; i++) {
         if (ctx->store->echo_slots[i].valid) valid_cnt++;
     }
-    bool any_playing = (ctx->audio != NULL && ctx->audio->echo_playing);
+    bool any_playing = mp_audio_echo_is_playing(ctx->audio);
 
     /* Minimal rack header telemetry (y=52..76) */
     mp_font_draw(fb, MP_FONT_SM, 28, 53,
@@ -954,7 +954,7 @@ static void render_tape_rack(mp_ctx_t *ctx, const vault_state_t *st, mp_canvas_t
     for (int i = 0; i < MP_ECHO_SLOTS; i++) {
         const mp_echo_meta_t *em = &ctx->store->echo_slots[i];
         bool rec = (em->valid != 0);
-        bool playing = (any_playing && ctx->audio->echo_active_slot == i);
+        bool playing = (any_playing && mp_audio_echo_active_slot(ctx->audio) == i);
 
         int bx = (i % 2 == 0) ? 24 : 248;
         int by = 82 + (i / 2) * 86;
@@ -1033,8 +1033,10 @@ static void render_tape_rack(mp_ctx_t *ctx, const vault_state_t *st, mp_canvas_t
         mp_gfx_fill_round_rect(fb, bar_x, bar_y, bar_w, 4, 2, mp_rgb565(0x1C1E23u));
         if (rec) {
             int fill_w = (bar_w * mp_clampi((int)em->duration_ds, 18, 100)) / 100;
-            if (playing && ctx->audio && ctx->audio->echo_len[i] > 0u && ctx->audio->echo_play_pos >= 0.0f) {
-                float frac = ctx->audio->echo_play_pos / (float)ctx->audio->echo_len[i];
+            uint32_t echo_len = playing ? mp_audio_echo_samples(ctx->audio, i) : 0u;
+            float play_pos = playing ? mp_audio_echo_play_pos(ctx->audio) : -1.0f;
+            if (playing && echo_len > 0u && play_pos >= 0.0f) {
+                float frac = play_pos / (float)echo_len;
                 fill_w = mp_clampi((int)(frac * (float)bar_w + 0.5f), 8, bar_w);
             }
             mp_gfx_fill_round_rect(fb, bar_x, bar_y, fill_w, 4, 2, MP_C_ORANGE);
@@ -1481,7 +1483,7 @@ static bool vault_mcp_cmd(mp_ctx_t *ctx, void *state, const char *action,
         st->fullscreen = false;
         vault_toggle_echo_slot(ctx, st, slot);
         if (reply && cap > 0u) {
-            bool playing = (ctx->audio && ctx->audio->echo_playing && ctx->audio->echo_active_slot == slot);
+            bool playing = (mp_audio_echo_is_playing(ctx->audio) && mp_audio_echo_active_slot(ctx->audio) == slot);
             snprintf(reply, cap, "{\"slot\":%d,\"playing\":%s}", slot, playing ? "true" : "false");
         }
         return true;

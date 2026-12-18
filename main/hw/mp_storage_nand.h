@@ -4,8 +4,12 @@
  * for Mosaico Pocket photos (.jpg + 160x120 .rgb preview) and Echo voice
  * recordings (standard 16 kHz 16-bit mono .wav).
  *
- * Strictly shares ESP-Iris Recovery's LittleFS NAND volume discipline:
- *  - Only formats LittleFS if the first 256 KiB superblock region is 0xFF blank.
+ * Strictly shares Vibe Mode's LittleFS NAND volume discipline via the BSP
+ * `mosaico_nand_storage` component (`CONFIG_MOSAICO_NAND_STORAGE_ENABLE=y`):
+ *  - Never formats NAND automatically; preserves on-disk geometry & Vibe Mode
+ *    bad-block reserve, keeping UI/Recovery available on mount failure.
+ *  - Runs post-commit debounced `mosaico_nand_storage_reclaim()` with all file
+ *    handles closed so Dhara stays fast over long-term photo/audio churn.
  *  - Keeps all Pocket files exclusively under `/nand/pocket/`.
  *  - Compiles identically on Host (using a local temp directory) for ASan/UBSan tests.
  */
@@ -101,6 +105,15 @@ bool mp_storage_echo_info(int slot, mp_storage_echo_info_t *out);
 void mp_storage_echo_sync_store(mp_store_t *store);
 /* Apply cached echo slot headers without re-reading WAV files; returns true if store changed. */
 bool mp_storage_echo_apply_cached(mp_store_t *store);
+
+/* Generic per-app blob storage under /nand/pocket/apps/<slug>/<name>.
+ * Safe-segment validation blocks traversal; writes atomically via temp+rename. */
+bool mp_storage_app_read(const char *slug, const char *name,
+                         void *dst, size_t cap, size_t *out_len);
+bool mp_storage_app_write(const char *slug, const char *name,
+                          const void *src, size_t len);
+bool mp_storage_app_delete(const char *slug, const char *name);
+bool mp_storage_app_exists(const char *slug, const char *name);
 
 /* Factory wipe: removes ONLY files under /nand/pocket/ (never touches Recovery data).
  * Returns true only when mounted and every entry was removed with no unlink failures. */

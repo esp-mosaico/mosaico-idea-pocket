@@ -69,6 +69,7 @@ typedef enum {
     MP_SET_PAGE_DELETE,
     MP_SET_PAGE_GUIDE,
     MP_SET_PAGE_LICENSES,
+    MP_SET_PAGE_PRIVACY,
     MP_SET_PAGE_COUNT
 } mp_settings_page_t;
 
@@ -98,6 +99,10 @@ typedef struct {
     bool     tz_manual_pending;
     bool     scrolled;
     bool     pointer_down;
+    uint8_t  pin_step; /* 0=menu, 1=verify current, 2=enter new, 3=confirm new, 4=verify disable */
+    uint8_t  pin_len;
+    char     pin_buf[4];
+    char     pin_first[4];
 } mp_settings_ui_t;
 
 #define MP_RECENTS_MAX 6
@@ -110,7 +115,7 @@ typedef struct {
 } mp_session_t;
 
 typedef enum {
-    MP_TASK_NONE, MP_TASK_FOCUS, MP_TASK_TIMER, MP_TASK_SW, MP_TASK_NOISE
+    MP_TASK_NONE, MP_TASK_FOCUS, MP_TASK_TIMER, MP_TASK_SW, MP_TASK_NOISE, MP_TASK_RADIO, MP_TASK_NETEASE
 } mp_task_id_t;
 
 typedef struct mp_shell {
@@ -245,6 +250,13 @@ typedef struct mp_shell {
     uint8_t list_keys[6]; /* At most six 96px rows intersect the screen. */
     bool last_fb_clean;
     bool dirty;
+    /* 4-digit PIN lock overlay (never blocks USB ESP-Iris or Recovery) */
+    bool lock_active;
+    uint8_t lock_len;
+    uint8_t lock_fails;
+    int8_t lock_pressed;
+    char lock_buf[4];
+    uint32_t lock_until_ms;
     uint8_t last_fb_app;  /* MP_APP_NONE identifies the desktop list. */
     bool last_fb_en;
     bool last_fb_xmas;
