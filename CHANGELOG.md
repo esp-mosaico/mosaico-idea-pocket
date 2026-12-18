@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.2.0 — 2026-12-18
+
+- **Mosaico IDEA SDK `v0.9.0` migration (`>=0.9.0`) & zero build patches**: Migrated Mosaico Pocket onto the open-source [`mosaico-idea-sdk`](https://github.com/esp-mosaico/mosaico-idea-sdk) `v0.9.0` reusable components (`mosaico_gfx`, `mosaico_theme`, `mosaico_canvas_font`, `mosaico_audio`, `mosaico_dsp`, `mosaico_jpeg`, `mosaico_zlib`, `mosaico_tz`, `mosaico_calendar`, `mosaico_nand_storage`, `mosaico_web_assets.cmake`, and `mosaico_host_components.cmake`), removing all 24 build-time monkey patches under `tools/build_patches/`.
+- **Zero-config standalone host build & CI**: Added `sim/standalone_shim` and `.github/workflows/host-ci.yml` (Ubuntu Standalone, macOS Standalone, and Ubuntu SDK `v0.9.0` matrices with 20 ASan+UBSan suites), upgraded `repo-hygiene.yml` to Node 24 actions (`actions@v6`), and replaced POSIX-removed `usleep()` with `nanosleep()` in `main/hw/mp_radio_net.c` for Linux glibc compatibility.
+- **5 new component micro-apps (43 apps total across 7 desktop pages)**: Added **Badge** (`个人工牌`, with local web portal), **City Radio** (`城市电台`), **Undercover** (`谁是卧底` multiplayer game), **Speed Test** (`网络测速`), and **NetEase Cloud Music** (`网易云音乐` vinyl player).
+- **Signal Radar BLE Observer & seasonal polish**: Enabled real NimBLE Observer scanning in Signal Radar (`app_signal_radar.c`) and added Christmas Day seasonal visuals (Santa hats, Home snow, and IMU shake burst).
+- **Compressed asset packs & expanded app headroom**: Compressed `assets/fortune_pack.bin` (`1.89 MB → 748 KB`), `assets/orbit_hello.bin` (`190 KB → 17 KB`), and `assets/vibe_icons.bin` (`155 KB → 23 KB`), leaving `41%+` free on the `10.69 MiB` `main_app` partition and `50%` free on `product_assets`.
+- **Prebuilt `.irisfw` release**: Published silicon-verified `mosaico-pocket-v1.2.0.irisfw` (`minimum_recovery_version: 0.3.0`) on GitHub Releases alongside `SHA256SUMS.txt`.
+
 ## 1.1.1 — 2026-12-17
 
 - Aligned release packaging and `iris_gateway` tooling with the updated `esp-mosaico-vibe` / `esp-mosaico-utils` `product_contract.json` contract.

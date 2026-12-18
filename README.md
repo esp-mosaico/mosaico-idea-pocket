@@ -5,9 +5,9 @@
 
 * [中文版](./README_CN.md)
 
-> **Source Release & Dependency Notice**: Full ESP32-S31 firmware builds require **Mosaico IDEA SDK** (`mosaico-idea-sdk`, `>=0.9.0`, ABI v3). Ready-to-install prebuilt `.irisfw` packages are available on the [Mosaico Ideas listing](https://mosaico.ai/zh-hans/software/ee65EH9et3mk). While this repository's source code is Apache-2.0, linked firmware binaries also include external components licensed under the **Espressif Modified MIT / ESPRESSIF MIT** licenses (restricted to Espressif Systems products) and **FreeType (FTL / GPLv2)**—see [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) and [`NOTICE`](./NOTICE).
+> **Source Release & Dependency Notice**: Full ESP32-S31 firmware builds require **Mosaico IDEA SDK** (`mosaico-idea-sdk`, `>=0.9.0`, ABI v3). Ready-to-install prebuilt `.irisfw` packages are available on [GitHub Releases](https://github.com/esp-mosaico/mosaico-idea-pocket/releases) and the [Mosaico Ideas listing](https://mosaico.ai/zh-hans/software/ee65EH9et3mk). While this repository's source code is Apache-2.0, linked firmware binaries also include external components licensed under the **Espressif Modified MIT / ESPRESSIF MIT** licenses (restricted to Espressif Systems products) and **FreeType (FTL / GPLv2)**—see [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) and [`NOTICE`](./NOTICE).
 
-Mosaico Pocket v1.1.1 is an all-in-one pocket instrument, desktop companion, and micro-application suite for the ESP32-S31 Mosaico device (`480x480` AMOLED touchscreen), built on **Mosaico IDEA SDK** (`ABI v3`, scaffold revision 5).
+Mosaico Pocket v1.2.0 is an all-in-one pocket instrument, desktop companion, and micro-application suite for the ESP32-S31 Mosaico device (`480x480` AMOLED touchscreen), built on **Mosaico IDEA SDK** (`ABI v3`, scaffold revision 5).
 
 It delivers **43 micro-applications** (**36 built-in + 7 auto-discovered component apps**: 3D Cube, 3D Sports Cars / Orbit, Badge, City Radio, Undercover, Speed Test, and NetEase Cloud Music) arranged across **7 curated desktop pages** plus a customizable **3-slot Home Dock** (XiaoZhi AI, Camera Vision, and System Settings by default), unified with a 64 KiB PSRAM active-app state arena, elapsed-time background services and streaming audio, a 25 Hz microphone DSP pipeline, seven XiaoZhi MCP tools, bilingual English / Simplified Chinese rendering, and a full host simulator + 20-suite ASan/UBSan test suite.
 
@@ -24,11 +24,11 @@ Swipe down from the top and tap the bell to open notifications. The most recent 
 - **SDK Contract**: Mosaico IDEA SDK `>=0.9.0`, ABI v3 (`product_descriptor_get()`, `product_board_config_get()`), scaffold revision 5, ESP-GSP display/touch integration, NVS persistent configuration store.
 - **Shell & System Overlays**:
   - **Home Screen**: Top status bar, interactive Hero card (date, active background timer/Pomodoro/stopwatch/noise, countdowns, battery/AI status), live analog dial (Mosaico Tapisserie or Orbital Regulator, selected randomly at boot and switchable by long press), and 3 pinned circular medallion dock slots.
-  - **6-Page Medallion Desktop & List View**: 35 non-docked apps organized into 6 semantic pages (`118x118` anti-aliased circular medallions; `cube` and `supercar` auto-place into the 2 open slots on Page 5 by default) plus a scrollable full list mode.
+  - **7-Page Medallion Desktop & List View**: 40 non-docked apps organized into 7 semantic pages (`118x118` anti-aliased circular medallions) plus a scrollable full list mode.
   - **System Overlays**: Pull-down Control Center (brightness, volume, mute, haptics, DND, rotation lock, AOD, light, background tasks), Recent App Switcher, Vibe-style System Settings overlay, XiaoZhi voice overlay, game-safe alert deferral banner, and pixel-shifted Always-On Display (AOD).
 - **Memory & Rendering Efficiency**:
-  - Single shared 64 KiB PSRAM arena (`MP_APP_STATE_ARENA_BYTES`) reused across all 38 applications.
-  - Zero-BSS scanline-streaming 4-bit RLE icon decoder (`main/core/mp_icons.c`) for all 36 built-in `86x86` 16-color RGB565 sprites, plus 2 component app icons (`cube`, `supercar`).
+  - Single shared 64 KiB PSRAM arena (`MP_APP_STATE_ARENA_BYTES`) reused across all 43 applications.
+  - Zero-BSS scanline-streaming 4-bit RLE icon decoder (`main/core/mp_icons.c`) for built-in `86x86` 16-color RGB565 sprites plus component app icons.
   - Pre-baked 4-bit anti-aliased glyph bitmap tables (Archivo Extended, Inter, and Noto Sans CJK SC).
 - **Audio & DSP Engine**: 25 Hz microphone DSP (`main/core/mp_dsp.c`) providing RMS dB(A) metering, FFT spectrum analysis, and YIN pitch detection for the OCTAVE music suite, paired with real-time synthesized audio cues, metronome clicks, singing-bowl resonance, and dual-layer procedural ambient noise.
 
@@ -187,7 +187,7 @@ Expansion slots are probed dynamically at runtime via `mosaico_module_mgr` and `
 
 ## Host Simulation and Testing
 
-All core UI, shell navigation, MCP tools, DSP routines, persistent store validation, and all 38 applications compile natively on macOS/Linux with AddressSanitizer and UndefinedBehaviorSanitizer (`ASan + UBSan`).
+All core UI, shell navigation, MCP tools, DSP routines, persistent store validation, and all 43 applications compile natively on macOS/Linux with AddressSanitizer and UndefinedBehaviorSanitizer (`ASan + UBSan`).
 
 ### 1. Build and Run Host CTest Suite
 

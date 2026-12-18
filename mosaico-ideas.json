@@ -22,7 +22,7 @@
       "休闲街机"
     ]
   },
-  "firmware": "build_esp32s31/mosaico_mosaico_pocket-v1.1.1-vibe-compat.irisfw",
+  "firmware": "build_esp32s31/mosaico_mosaico_pocket-v1.2.0-vibe-compat.irisfw",
   "website": {
     "readme": "website/README.md",
     "changelog": "website/CHANGELOG.md",
@@ -40,14 +40,14 @@
       "zh-CN": {
         "mode": "generate",
         "name": "Mosaico Pocket",
-        "description": "38合1随身桌面微应用系统：含小智语音、电子鱼缸、天气地球、效率工具、音乐实验与街机。",
+        "description": "43合1随身桌面微应用系统：含小智语音、电子鱼缸、天气地球、网易云/电台、效率工具与街机。",
         "font": "device/NotoSansSC-Idea.otf",
         "icon": "device/icon.png"
       },
       "en": {
         "mode": "generate",
         "name": "Mosaico Pocket",
-        "description": "38-in-1 pocket desktop OS: XiaoZhi AI, aquarium, 3D weather globe, tools, music lab & arcade.",
+        "description": "43-in-1 pocket desktop OS: XiaoZhi AI, aquarium, 3D weather globe, radio/music, tools & arcade.",
         "font": "device/NotoSansSC-Idea.otf",
         "icon": "device/icon.png"
       }

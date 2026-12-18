@@ -1,32 +1,24 @@
-# 1.1.1 版本更新说明
+# 1.2.0 版本更新说明
 
-**Mosaico Pocket 1.1.1** 同步对齐最新 `esp-mosaico-vibe` 发布契约，将升级包声明的最低恢复系统版本从 `0.5.1` 下调回 **`0.3.0`**，让停留在 Vibe Mode `0.3.0` 至 `0.5.1+` 的设备均可直接安装同一份 `mosaico-pocket-v1.1.1.irisfw` 发布包；同时新增**按 IP 自动定位与手动时区切换**，并将主屏左上角状态栏改为固定显示当前固件版本号 `v1.1.1`。
+**Mosaico Pocket 1.2.0** 全面迁移至开源 [**Mosaico IDEA SDK v0.9.0**](https://github.com/esp-mosaico/mosaico-idea-sdk/releases/tag/v0.9.0)（`>=0.9.0`，ABI v3），彻底移除全部 24 项构建期 monkey patch，新增 5 款组件微应用（合计 **43 款微应用**，覆盖 **7 个桌面页** + 3 槽首页 Dock），并接入真实 BLE Observer 扫描、零配置独立主机模拟器与 GitHub Actions CI。
 
 ## 本版本变更
 
-- **新增自动与手动时区支持**：联网后默认通过免密钥 HTTPS 接口（`ipwho.is` / `api.ip.sb` / `get.geojs.io` / `api.ipapi.is` 依次回退）按出口公网 IP 自动匹配本地时区并缓存，离线重启保留上次结果；同时在「系统设置 → 时区」（位于「语言」下方，首屏直达）中支持开关自动定位、点击立即检测，或在 42 个常见全球时区（含主要夏令时规则与半小时/一刻钟偏移）中手动选择，手动选择后停止后续自动请求。世界时钟本地行同步跟随当前真实时区，B 站粉丝牌日切仍按北京时间记录以兼容既有缓存；复用 `mp_store_t` 既有 V4 预留字节，升级无需清空现有设置。
-- **恢复系统兼容性放宽至 `0.3.0+`**：依据上游 `mosaico-tools/product_contract.json`，将 `minimum_recovery_version` 从 `0.5.1` 调整为 **`0.3.0`**，不再需要为旧版恢复环境单独准备兼容包。
-- **同步 `esp-mosaico-vibe` 工具链**：对齐最新 `esp-mosaico-vibe`、`esp-mosaico-utils` 与 `esp-mosaico-bsp` 工具链完成校验、打包与真机升级流程。
-- **主屏状态栏显示当前版本号**：主屏左上角状态栏改为固定显示当前固件版本号 `v1.1.1`，充电与 USB 状态继续由右上角图标、主卡片电量页、控制中心与「设置 → 硬件」呈现。
-
-## 已包含的 1.1.0 主要功能与修复
-
-- **新增功能**：3D 跑车（Aero GT 三套件）与「星轨」机甲变形、3D 三阶魔方（慢速演示复原）、主屏双模模拟表盘、顶部下拉通知中心（最近 20 条）、Vibe 风格分层系统设置与三级重置、留声相册扩容至 128 张并支持免安装 Wi-Fi 双向扫码互传与 iPhone 快捷指令（`发到 Pocket`）。
-- **核心修复**：移除相机移动检测页粗糙的 `40×30` 黄色马赛克叠层并修正追踪框纵向映射；修复跑车（星轨）语音对话门控、静音等待竞争、无按下点击误返主页及诊断类错误过早关闭浮层问题；补充 NAND 未挂载重置保护、提升目录清理上限至 512、强化互传网页 DOM 安全与时钟/信号雷达/行情/小决定界面细节。
+- **迁移至开源 `mosaico-idea-sdk`（`>=0.9.0`）与零补丁构建**：将图形渲染（`mosaico_gfx`）、主题（`mosaico_theme`）、画布字体（`mosaico_canvas_font`）、音频/DSP（`mosaico_audio` / `mosaico_dsp`）、JPEG/zlib、时区/农历与 NAND 存储封装统一切换至 SDK 可复用组件，完整删除 `tools/build_patches/` 下 24 个补丁脚本。
+- **新增 5 款组件微应用（总计 43 款）**：新增**个人工牌**（`badge`，支持本地网页编辑）、**城市电台**（`radio`）、**谁是卧底**（`undercover` 多人聚会游戏）、**网络测速**（`nettest`）与**网易云音乐**（`netease` 黑胶播放界面）。
+- **信号雷达真实 BLE 扫描与节日彩蛋**：信号雷达启用真实 NimBLE Observer 扫描；新增圣诞日彩蛋（圣诞帽、主屏飘雪与摇晃触发特效）。
+- **资源包压缩与更大分区余量**：压缩 `assets/fortune_pack.bin`（`1.89 MB → 748 KB`）、`assets/orbit_hello.bin`（`190 KB → 17 KB`）与 `assets/vibe_icons.bin`（`155 KB → 23 KB`），`main_app`（`10.69 MiB`）剩余 `41.4%`、`product_assets`（`1.50 MiB`）剩余 `50%`。
+- **零配置主机仿真与跨平台 CI**：新增 `sim/standalone_shim` 与 `.github/workflows/host-ci.yml`（覆盖 Ubuntu Standalone、macOS Standalone 与 Ubuntu SDK `v0.9.0` 矩阵），修复 Linux glibc 下 `mp_radio_net.c` 的 `nanosleep` 兼容性。
 
 ## 兼容与提示
 
-- **恢复系统版本要求**：`mosaico-pocket-v1.1.1.irisfw` 声明 `minimum_recovery_version` 为 **`0.3.0`**，兼容 Vibe Mode `0.3.0` 及以上恢复环境（16 MiB 闪存 `mosaico-retained-test-2m-v2` 布局）。
-- **娱乐与免责说明**：每日灵签与小决定全部结果基于预设文案与本地随机算法生成，仅供休闲娱乐与文化体验，不具备预测或现实决策参考价值；股市行情与天气等联网信息仅供参考。
+- **恢复系统版本要求**：`mosaico-pocket-v1.2.0.irisfw` 声明 `minimum_recovery_version` 为 **`0.3.0`**，兼容 Vibe Mode `0.3.0` 及以上恢复环境（16 MiB 闪存 `mosaico-retained-test-2m-v2` 布局）。
+- **娱乐与免责说明**：每日灵签与小决定全部结果基于预设文案与本地随机算法生成，仅供休闲娱乐与文化体验，不具备预测或现实决策参考价值；股市行情、天气、航班与电台等联网信息仅供参考。
 
 ## 已完成验证
 
-- **主机测试**：全部 **14 项**原生 C 测试套件（含新增 `timezone` 套件）在 ASan + UBSan 消毒器下 100% 通过。
-- **ESP32-S31 固件构建与预算门禁**：基于 Mosaico IDEA SDK 8.3.0（`ESP-IDF v6.1-dev-8142-g188e3e55bb2`）构建完成：
-  - 主应用镜像（`ota_0`）：`7,037,696 B`（预算上限 `7,340,032 B`，余量 `302,336 B`）
-  - 静态内部 RAM：`267,794 B`（预算上限 `294,912 B`，余量 `27,118 B`）
-  - 独立资源分区（`product_assets.bin`）：`2,238,680 B`（预算上限 `2,621,440 B`，余量 `382,760 B`）
-  - `verify_sdkconfig.py` 与 `verify_product_version_metadata.py` 全部通过，`layout_failures` 为空。
-- **整包真机升级与完整性校验**：
-  - 已上架 `mosaico.ai` 的 `v1.1.1` 发布包 `mosaico-pocket-v1.1.1.irisfw`（`6,894,739 B`，`minimum_recovery_version: 0.3.0`，SHA-256 `fbdf6acbeb54265ea8269280fbe539cb5532e3f09765e70cc8785e3b3ba21690`）通过 `inspect-fw` 与打包校验，全部 5 个分区组件（`partition-table.bin`、`ota_0.bin`、`model.bin`、`font.bin`、`product_assets.bin`）与默认构建包字节一致。该线上二进制构建早于公开仓库的开源安全加固与实时数据接入提交，详见根目录 `CHANGELOG.md`。
-  - 测试板在保留 `0.3.0` 恢复环境下已先完成 `0.3.0` 契约整包升级链路验证；合入状态栏版本号与时区功能后的发布包已完成 `14/14` 主机测试、ESP32-S31 预算门禁与无头模拟器中英文截图复核，真机联网 IP 定位与启动截图待重新连接测试板后补测。
+- **主机测试**：Standalone `19/19` 与 SDK `v0.9.0` 联动 `20/20` 全部原生 C 测试套件在 `ASan + UBSan` 下 100% 通过。
+- **ESP32-S31 固件构建与预算门禁**：基于公开仓库 `esp-mosaico/mosaico-idea-sdk@v0.9.0`（`d154582`，`ESP-IDF v6.1-dev-8142-g188e3e55bb2`）构建完成：
+  - 主应用镜像（`main_app` / `ota_0`）：`6,561,600 B`（分区容量 `11,206,656 B`，占用 `58.6%`，余量 `4.43 MiB`）
+  - 发布包 `mosaico-pocket-v1.2.0.irisfw`：`6,435,427 B`（`minimum_recovery_version: 0.3.0`，SHA-256 `df3eeb0c390d902e7def21f06655bbd868864ce1660bcf4703f791c0f734d1a1`），经 `tools/prepare_vibe_bundle.py` 全 5 分区 SHA-256 校验通过。
+- **ESP32-S31 实机验收**：通过 ESP-Iris `system-update` 实机刷入并验收通过（`project_name=mosaico_mosaico_pocket`、`app_version=1.2.0`、`lifecycle_state=2`、`last_result=0`、`crash_count=0`、实机 ELF SHA-256 与构建产物 100% 一致，实测内部 SRAM 空闲 `128,899 B` / 最低水位 `72,624 B`，PSRAM 空闲 `4,624,052 B` / 最低水位 `4,621,688 B`）。

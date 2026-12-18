@@ -5,11 +5,11 @@
 
 * [English Version](./README.md)
 
-> **源码发布与依赖说明**：完整的 ESP32-S31 固件构建依赖 **Mosaico IDEA SDK**（`mosaico-idea-sdk`，`>=0.9.0`，ABI v3）。可直接安装的预编译 `.irisfw` 固件包请前往 [Mosaico Ideas 发布页](https://mosaico.ai/zh-hans/software/ee65EH9et3mk) 获取。本仓库自有源码采用 Apache-2.0 协议，但链接后的固件产物还包含遵循 **Espressif Modified MIT / ESPRESSIF MIT**（仅限用于乐鑫产品）与 **FreeType（FTL / GPLv2）** 协议的外部组件，详见 [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) 与 [`NOTICE`](./NOTICE)。
+> **源码发布与依赖说明**：完整的 ESP32-S31 固件构建依赖 **Mosaico IDEA SDK**（`mosaico-idea-sdk`，`>=0.9.0`，ABI v3）。可直接安装的预编译 `.irisfw` 固件包请前往 [GitHub Releases](https://github.com/esp-mosaico/mosaico-idea-pocket/releases) 或 [Mosaico Ideas 发布页](https://mosaico.ai/zh-hans/software/ee65EH9et3mk) 获取。本仓库自有源码采用 Apache-2.0 协议，但链接后的固件产物还包含遵循 **Espressif Modified MIT / ESPRESSIF MIT**（仅限用于乐鑫产品）与 **FreeType（FTL / GPLv2）** 协议的外部组件，详见 [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) 与 [`NOTICE`](./NOTICE)。
 
 ![Mosaico Pocket 总览](./website/covers/cover-hero.png)
 
-Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLED 触摸屏）打造的一体化掌上工具箱与微应用桌面套件，基于 **Mosaico IDEA SDK**（`ABI v3`，脚手架第 5 版）构建。
+Mosaico Pocket v1.2.0 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLED 触摸屏）打造的一体化掌上工具箱与微应用桌面套件，基于 **Mosaico IDEA SDK**（`ABI v3`，脚手架第 5 版）构建。
 
 系统内置 **43 款微应用**（**36 款内置 + 7 款自动发现组件应用**：3D 魔方、3D 跑车/星轨、个人工牌、城市电台、谁是卧底、网络测速与网易云音乐），分布在 **7 个主题桌面页** 与 **3 槽位首页快捷栏**（默认放置小智、相机、系统设置），采用 64 KiB PSRAM 共享应用状态区、按实际经过时间推进的后台计时与流式音频、25 Hz 麦克风音频 DSP 管线、7 个小智 MCP 入口以及中英双语界面，并提供完整的主机端 20 项 ASan+UBSan 单元测试与浏览器交互仿真器。
 
@@ -26,11 +26,11 @@ Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLE
 - **SDK 契约**：兼容 Mosaico IDEA SDK `>=0.9.0`、ABI v3（`product_descriptor_get()`、`product_board_config_get()`）、脚手架第 5 版，集成 ESP-GSP 显示与触控管线及 NVS 持久化存储。
 - **桌面外壳与系统浮层**：
   - **主屏**：顶部状态栏、交互式主卡片（点击循环切换日期、后台计时/番茄钟/秒表/白噪音、倒数日、电量与在线状态）、实时模拟时钟（每次开机随机显示 Mosaico Tapisserie 或 Orbital Regulator，长按可切换）以及底部 3 个可自定义圆形快捷应用槽。
-  - **六页圆形图标桌面与列表视图**：35 款非固定应用按 6 大场景分组排布（`118x118` 抗锯齿圆形徽章图标；`魔方` 与 `跑车` 默认自动落位在第 5 页的 2 个空位），支持切换完整列表模式。
+  - **七页圆形图标桌面与列表视图**：40 款非固定应用按 7 大场景分组排布（`118x118` 抗锯齿圆形徽章图标），支持切换完整列表模式。
   - **系统浮层**：下拉控制中心（亮度、音量、静音、触感、免打扰、旋转锁定、息屏常显、补光、后台任务）、最近应用切换器、系统设置浮层、小智语音浮层、游戏防打断提醒横幅以及像素位移防烧屏常显时钟。
 - **内存与渲染优化**：
-  - 全部 38 款应用分时复用同一块 64 KiB PSRAM 状态区（`MP_APP_STATE_ARENA_BYTES`）。
-  - 零静态 BSS 占用的逐行 4-bit RLE 图标解码器（`main/core/mp_icons.c`），紧凑存储全部 36 枚内置 `86x86` 16 色 RGB565 图标，外加 2 款组件应用图标（`魔方`、`跑车`）。
+  - 全部 43 款应用分时复用同一块 64 KiB PSRAM 状态区（`MP_APP_STATE_ARENA_BYTES`）。
+  - 零静态 BSS 占用的逐行 4-bit RLE 图标解码器（`main/core/mp_icons.c`），紧凑存储内置 `86x86` 16 色 RGB565 图标及各组件应用图标。
   - 预烘焙 4-bit 抗锯齿位图字体表（融合 Archivo Extended、Inter 与 Noto Sans CJK SC）。
 - **音频与数字信号处理**：25 Hz 麦克风 DSP 引擎（`main/core/mp_dsp.c`）支持实时 RMS dB(A) 声压测算、FFT 频谱分析与 YIN 基频音高识别，配合实时合成音频提示音、节拍器、颂钵共鸣与双层程序化白噪音。
 
@@ -216,7 +216,7 @@ Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLE
 
 ## 主机仿真与测试
 
-全部核心图形库、外壳交互、MCP 工具、音频 DSP、持久化校验以及 38 款应用均可在 macOS/Linux 主机端直接编译，并启用地址与未定义行为检测（`ASan + UBSan`）。
+全部核心图形库、外壳交互、MCP 工具、音频 DSP、持久化校验以及 43 款应用均可在 macOS/Linux 主机端直接编译，并启用地址与未定义行为检测（`ASan + UBSan`）。
 
 ### 一、编译并运行主机测试套件
 
