@@ -5,7 +5,7 @@
 
 * [English Version](./README.md)
 
-> **源码发布与依赖说明**：完整的 ESP32-S31 固件构建依赖 **Mosaico IDEA SDK**（`mosaico-idea-sdk`，`>=8.0.0 <9.0.0`，ABI v3）。可直接安装的预编译 `.irisfw` 固件包请前往 [Mosaico Ideas 发布页](https://mosaico.ai/zh-hans/software/ee65EH9et3mk) 获取。本仓库自有源码采用 Apache-2.0 协议，但链接后的固件产物还包含遵循 **Espressif Modified MIT / ESPRESSIF MIT**（仅限用于乐鑫产品）与 **FreeType（FTL / GPLv2）** 协议的外部组件，详见 [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) 与 [`NOTICE`](./NOTICE)。
+> **源码发布与依赖说明**：完整的 ESP32-S31 固件构建依赖 **Mosaico IDEA SDK**（`mosaico-idea-sdk`，`>=0.9.0 <1.0.0`，ABI v3）。可直接安装的预编译 `.irisfw` 固件包请前往 [Mosaico Ideas 发布页](https://mosaico.ai/zh-hans/software/ee65EH9et3mk) 获取。本仓库自有源码采用 Apache-2.0 协议，但链接后的固件产物还包含遵循 **Espressif Modified MIT / ESPRESSIF MIT**（仅限用于乐鑫产品）与 **FreeType（FTL / GPLv2）** 协议的外部组件，详见 [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) 与 [`NOTICE`](./NOTICE)。
 
 ![Mosaico Pocket 总览](./website/covers/cover-hero.png)
 
@@ -23,7 +23,7 @@ Mosaico Pocket v1.1.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLE
 
 ## 架构特性
 
-- **SDK 契约**：兼容 Mosaico IDEA SDK `>=8.0.0 <9.0.0`、ABI v3（`product_descriptor_get()`、`product_board_config_get()`）、脚手架第 5 版，集成 ESP-GSP 显示与触控管线及 NVS 持久化存储。
+- **SDK 契约**：兼容 Mosaico IDEA SDK `>=0.9.0 <1.0.0`、ABI v3（`product_descriptor_get()`、`product_board_config_get()`）、脚手架第 5 版，集成 ESP-GSP 显示与触控管线及 NVS 持久化存储。
 - **桌面外壳与系统浮层**：
   - **主屏**：顶部状态栏、交互式主卡片（点击循环切换日期、后台计时/番茄钟/秒表/白噪音、倒数日、电量与在线状态）、实时模拟时钟（每次开机随机显示 Mosaico Tapisserie 或 Orbital Regulator，长按可切换）以及底部 3 个可自定义圆形快捷应用槽。
   - **六页圆形图标桌面与列表视图**：35 款非固定应用按 6 大场景分组排布（`118x118` 抗锯齿圆形徽章图标；`魔方` 与 `跑车` 默认自动落位在第 5 页的 2 个空位），支持切换完整列表模式。
@@ -257,7 +257,7 @@ python3 sim/web_server.py 8765
 ### 环境要求
 
 - **ESP-IDF 6.2**（目标芯片 `esp32s31`；开发构建实测版本 `v6.1-dev-8142-g188e3e55bb2`）
-- **Mosaico IDEA SDK**（`mosaico-idea-sdk`，`>=8.0.0 <9.0.0`，ABI v3，脚手架第 5 版），并初始化其 `esp-mosaico-utils` 子模块。请先加载 ESP-IDF 环境，并通过 `MOSAICO_IDEA_SDK_ROOT` 指向本地 SDK 目录（或放置于 `third_party/mosaico-idea-sdk`）。
+- **Mosaico IDEA SDK**（`mosaico-idea-sdk`，`>=0.9.0 <1.0.0`，ABI v3，脚手架第 5 版），并初始化其 `esp-mosaico-utils` 子模块。请先加载 ESP-IDF 环境，并通过 `MOSAICO_IDEA_SDK_ROOT` 指向本地 SDK 目录（或放置于 `third_party/mosaico-idea-sdk`）。
 
 Mosaico Pocket 只在构建目录的私有副本中应用运行时、显示、相机与语音补丁，不会修改共享的 ESP-IDF 或 SDK 源码。
 

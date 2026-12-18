@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Mosaico Pocket ABI v3 product adapter for mosaico-idea-sdk v8.8.0.
+ * Mosaico Pocket ABI v3 product adapter for mosaico-idea-sdk v0.9.0.
  *
  * All large buffers (480x480 RGB565 surface, 64 KiB active-app arena, and
  * mp_shell_t) are allocated from PSRAM so static internal SRAM stays minimal.

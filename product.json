@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "baseline": {
-    "compatibility": ">=8.0.0 <9.0.0",
+    "compatibility": ">=0.9.0 <1.0.0",
     "revision": 1,
     "scaffold_revision": 5
   },

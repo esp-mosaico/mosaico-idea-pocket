@@ -5,7 +5,7 @@
 
 * [中文版](./README_CN.md)
 
-> **Source Release & Dependency Notice**: Full ESP32-S31 firmware builds require **Mosaico IDEA SDK** (`mosaico-idea-sdk`, `>=8.0.0 <9.0.0`, ABI v3). Ready-to-install prebuilt `.irisfw` packages are available on the [Mosaico Ideas listing](https://mosaico.ai/zh-hans/software/ee65EH9et3mk). While this repository's source code is Apache-2.0, linked firmware binaries also include external components licensed under the **Espressif Modified MIT / ESPRESSIF MIT** licenses (restricted to Espressif Systems products) and **FreeType (FTL / GPLv2)**—see [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) and [`NOTICE`](./NOTICE).
+> **Source Release & Dependency Notice**: Full ESP32-S31 firmware builds require **Mosaico IDEA SDK** (`mosaico-idea-sdk`, `>=0.9.0 <1.0.0`, ABI v3). Ready-to-install prebuilt `.irisfw` packages are available on the [Mosaico Ideas listing](https://mosaico.ai/zh-hans/software/ee65EH9et3mk). While this repository's source code is Apache-2.0, linked firmware binaries also include external components licensed under the **Espressif Modified MIT / ESPRESSIF MIT** licenses (restricted to Espressif Systems products) and **FreeType (FTL / GPLv2)**—see [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) and [`NOTICE`](./NOTICE).
 
 Mosaico Pocket v1.1.1 is an all-in-one pocket instrument, desktop companion, and micro-application suite for the ESP32-S31 Mosaico device (`480x480` AMOLED touchscreen), built on **Mosaico IDEA SDK** (`ABI v3`, scaffold revision 5).
 
@@ -21,7 +21,7 @@ Swipe down from the top and tap the bell to open notifications. The most recent 
 
 ## Architecture Highlights
 
-- **SDK Contract**: Mosaico IDEA SDK `>=8.0.0 <9.0.0`, ABI v3 (`product_descriptor_get()`, `product_board_config_get()`), scaffold revision 5, ESP-GSP display/touch integration, NVS persistent configuration store.
+- **SDK Contract**: Mosaico IDEA SDK `>=0.9.0 <1.0.0`, ABI v3 (`product_descriptor_get()`, `product_board_config_get()`), scaffold revision 5, ESP-GSP display/touch integration, NVS persistent configuration store.
 - **Shell & System Overlays**:
   - **Home Screen**: Top status bar, interactive Hero card (date, active background timer/Pomodoro/stopwatch/noise, countdowns, battery/AI status), live analog dial (Mosaico Tapisserie or Orbital Regulator, selected randomly at boot and switchable by long press), and 3 pinned circular medallion dock slots.
   - **6-Page Medallion Desktop & List View**: 35 non-docked apps organized into 6 semantic pages (`118x118` anti-aliased circular medallions; `cube` and `supercar` auto-place into the 2 open slots on Page 5 by default) plus a scrollable full list mode.
@@ -228,7 +228,7 @@ Open `http://127.0.0.1:8765` in a browser to interact with the 480x480 touchscre
 ### Prerequisites
 
 - **ESP-IDF 6.2** (target `esp32s31`; development builds tested with `v6.1-dev-8142-g188e3e55bb2`)
-- **Mosaico IDEA SDK** (`mosaico-idea-sdk`, `>=8.0.0 <9.0.0`, ABI v3, scaffold revision 5) with its `esp-mosaico-utils` submodule initialized. Source the ESP-IDF environment and point `MOSAICO_IDEA_SDK_ROOT` to your local SDK checkout (or place it at `third_party/mosaico-idea-sdk`).
+- **Mosaico IDEA SDK** (`mosaico-idea-sdk`, `>=0.9.0 <1.0.0`, ABI v3, scaffold revision 5) with its `esp-mosaico-utils` submodule initialized. Source the ESP-IDF environment and point `MOSAICO_IDEA_SDK_ROOT` to your local SDK checkout (or place it at `third_party/mosaico-idea-sdk`).
 
 Pocket applies its runtime, display, camera, and voice patches only to build-private copies under the build directory; shared ESP-IDF and SDK source files remain unchanged.
 
