@@ -5,7 +5,7 @@ Thank you for your interest in contributing to **Mosaico Pocket**!
 ## Build Requirements
 
 - **Host simulator & CTest (standalone)**: runs directly with CMake + C11 compiler + FreeType + Opus (no SDK checkout required).
-- **ESP32-S31 firmware builds**: requires [**Mosaico IDEA SDK v0.9.0+**](https://github.com/esp-mosaico/mosaico-idea-sdk) (`>=0.9.0 <1.0.0`, ABI v3) and **ESP-IDF 6.2** (tested with `v6.1-dev-8142-g188e3e55bb2`). Point CMake and `tools/pocket.py` to your SDK checkout via `MOSAICO_IDEA_SDK_ROOT` (or clone it under `third_party/mosaico-idea-sdk`).
+- **ESP32-S31 firmware builds**: requires [**Mosaico IDEA SDK v0.9.0+**](https://github.com/esp-mosaico/mosaico-idea-sdk) (`>=0.9.0`, ABI v3) and **ESP-IDF 6.2** (tested with `v6.1-dev-8142-g188e3e55bb2`). Point CMake and `tools/pocket.py` to your SDK checkout via `MOSAICO_IDEA_SDK_ROOT` (or clone it under `third_party/mosaico-idea-sdk`).
 
 ## Adding or Modifying an App
 
