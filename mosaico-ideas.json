@@ -20,6 +20,13 @@
       "调音器",
       "多任务",
       "休闲街机"
+    ],
+    "external_links": [
+      {
+        "label": "GitHub",
+        "url": "https://github.com/esp-mosaico/mosaico-idea-pocket",
+        "platform": "github"
+      }
     ]
   },
   "firmware": "build_esp32s31/mosaico_mosaico_pocket-v1.2.0-vibe-compat.irisfw",
