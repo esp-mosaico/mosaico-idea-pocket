@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.22.1)
-set(PROJECT_VER "1.3.0")
+set(PROJECT_VER "1.3.1")
 set(MOSAICO_PRODUCT_SCAFFOLD_REVISION_IMPLEMENTED 5)
 set(MOSAICO_BUILD_PROFILE "application" CACHE STRING
     "Application firmware")
@@ -74,8 +74,8 @@ set(MOSAICO_GSP_COMPRESS_BUNDLE ON)
 # Store subsetted 6,653-codepoint SourceHanSansSC OTF in `font` (1.25 MiB vs 3.56 MiB GFB1),
 # rasterized on demand via trimmed FreeType over zero-copy flash mmap + tiny 17 KiB GSPZ fallback.
 set(MOSAICO_GSP_DYNAMIC_FONT ON)
-# Newer SDK profiles opt out of setup screens by default.
-set(MOSAICO_WITH_WIFI_SETUP_UI ON CACHE BOOL "Pocket Wi-Fi settings" FORCE)
+# Pocket owns its direct Vibe-style Wi-Fi Settings UI (no duplicate SDK portal/QR jump).
+set(MOSAICO_WITH_WIFI_SETUP_UI OFF CACHE BOOL "Pocket owns direct Wi-Fi settings" FORCE)
 set(MOSAICO_WITH_XIAOZHI_SETUP_UI ON CACHE BOOL "Pocket voice activation" FORCE)
 include("${MOSAICO_IDEA_SDK_ROOT}/cmake/mosaico_baseline.cmake")
 

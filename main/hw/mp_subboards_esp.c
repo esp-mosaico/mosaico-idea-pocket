@@ -2631,6 +2631,62 @@ void mp_hw_wifi_scan_start(mp_ctx_t *ctx)
 #endif
 }
 
+uint32_t mp_hw_wifi_scan_generation(void)
+{
+#ifdef ESP_PLATFORM
+    return mosaico_board_network_scan_generation();
+#else
+    return 0u;
+#endif
+}
+
+bool mp_hw_wifi_is_remembered(const char *ssid)
+{
+#ifdef ESP_PLATFORM
+    return mosaico_board_network_is_remembered(ssid);
+#else
+    (void)ssid;
+    return false;
+#endif
+}
+
+int mp_hw_wifi_connect(const char *ssid, const char *password)
+{
+#ifdef ESP_PLATFORM
+    esp_err_t err = mosaico_board_network_connect_request(ssid, password ? password : "");
+    if (err == ESP_OK) return 0;
+    if (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE) return -1;
+    return -2;
+#else
+    (void)ssid;
+    (void)password;
+    return -2;
+#endif
+}
+
+bool mp_hw_wifi_forget(void)
+{
+#ifdef ESP_PLATFORM
+    return mosaico_board_network_forget() == ESP_OK;
+#else
+    return false;
+#endif
+}
+
+bool mp_hw_wifi_change_snapshot(uint32_t *out_seq, uint8_t *out_status)
+{
+#ifdef ESP_PLATFORM
+    mosaico_board_wifi_change_status_t st = MOSAICO_BOARD_WIFI_CHANGE_NONE;
+    bool ok = mosaico_board_network_change_snapshot(out_seq, &st);
+    if (out_status) *out_status = (uint8_t)st;
+    return ok;
+#else
+    if (out_seq) *out_seq = 0u;
+    if (out_status) *out_status = 0u;
+    return false;
+#endif
+}
+
 size_t mp_hw_wifi_scan_copy(mp_ctx_t *ctx, char ssids[][33], int8_t rssis[], bool secured[], size_t cap)
 {
     (void)ctx;

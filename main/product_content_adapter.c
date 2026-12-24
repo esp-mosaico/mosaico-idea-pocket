@@ -242,18 +242,9 @@ static void sync_product_modal_only(pocket_adapter_t *p)
 
 static void cb_open_wifi(mp_ctx_t *ctx)
 {
-    if (s_prod.shell) close_shell_overlays_for_system(s_prod.shell);
-    s_prod.defer_modal_sync = true;
-    mosaico_rt_set_product_modal(false);
-    if (!mosaico_rt_open_wifi_setup()) {
-        s_prod.defer_modal_sync = false;
-        if (s_prod.shell) {
-            if (!system_overlay_active()) {
-                mosaico_rt_set_product_modal(mp_shell_is_modal(s_prod.shell));
-            }
-            bool en = (ctx && ctx->lang_en);
-            mp_shell_toast(s_prod.shell, en ? "Wi-Fi setup unavailable" : "暂无法打开配网页");
-        }
+    (void)ctx;
+    if (s_prod.shell) {
+        mp_shell_open_settings(s_prod.shell, MP_SET_PAGE_WIFI);
     }
 }
 

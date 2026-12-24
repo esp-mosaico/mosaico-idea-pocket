@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mp_assets.h"
+#include "mp_hw_bridge.h"
 #include "mp_shell.h"
 #include "mp_storage_nand.h"
 #include "mp_vibe_icons.h"
@@ -415,6 +416,91 @@ static void usb_status(mp_shell_t *sh)
     assert(!sh->usb_host_seen);
 }
 
+static void wifi_vibe_flow(mp_shell_t *sh)
+{
+    mp_sim_wifi_reset();
+    sh->ctx.wifi_scan_start = mp_hw_wifi_scan_start;
+    sh->ctx.wifi_scan_copy = mp_hw_wifi_scan_copy;
+    sh->sensors.wifi_online = false;
+    sh->sensors.wifi_state = 0;
+    sh->sensors.wifi_ssid[0] = '\0';
+
+    const char aps[3][33] = {"OfficeSecure", "CafeOpen", "VibeSaved"};
+    const int8_t rssis[3] = {-40, -55, -62};
+    const bool sec[3] = {true, false, true};
+    mp_sim_wifi_set_scan(aps, rssis, sec, 3u);
+    mp_sim_wifi_set_remembered("VibeSaved");
+
+    mp_shell_open_settings(sh, MP_SET_PAGE_WIFI);
+    assert(sh->settings_ui.page == MP_SET_PAGE_WIFI);
+    assert(sh->settings_ui.wifi_scanning);
+    advance(sh, 350);
+    /* Scan generation was bumped on scan_start; force another scan result bump. */
+    mp_sim_wifi_set_scan(aps, rssis, sec, 3u);
+    advance(sh, 50);
+    assert(!sh->settings_ui.wifi_scanning);
+
+    /* Sorted order: row 0 = VibeSaved (remembered), row 1 = OfficeSecure (-40), row 2 = CafeOpen (-55).
+     * Row y on screen = VM_VIEW_TOP (96) + VM_WIFI_LIST_TOP (134) + idx * 72 = 230 + idx * 72. */
+    /* 1. Tap remembered VibeSaved (row 0, y=260) -> joins immediately with 0 extra screens! */
+    char got_ssid[33] = {0}, got_pass[65] = {0};
+    unsigned cnt = 0u;
+    tap(sh, 240, 260);
+    assert(sh->settings_ui.page == MP_SET_PAGE_WIFI);
+    assert(sh->settings_ui.wifi_joining && strcmp(sh->settings_ui.wifi_target_ssid, "VibeSaved") == 0);
+    mp_sim_wifi_last_connect(got_ssid, got_pass, &cnt);
+    assert(cnt == 1u && strcmp(got_ssid, "VibeSaved") == 0 && got_pass[0] == '\0');
+    mp_sim_wifi_complete_connect(1u); /* CONNECTED */
+    advance(sh, 30);
+    assert(!sh->settings_ui.wifi_joining && !sh->settings_ui.wifi_failed);
+
+    /* 2. Tap open AP CafeOpen (row 2, y=404) -> joins immediately with 0 extra screens! */
+    tap(sh, 240, 404);
+    assert(sh->settings_ui.page == MP_SET_PAGE_WIFI);
+    assert(sh->settings_ui.wifi_joining && strcmp(sh->settings_ui.wifi_target_ssid, "CafeOpen") == 0);
+    mp_sim_wifi_last_connect(got_ssid, got_pass, &cnt);
+    assert(cnt == 2u && strcmp(got_ssid, "CafeOpen") == 0 && got_pass[0] == '\0');
+    mp_sim_wifi_complete_connect(3u); /* FAILED */
+    advance(sh, 30);
+    assert(!sh->settings_ui.wifi_joining && sh->settings_ui.wifi_failed);
+
+    /* 3. Tap secured OfficeSecure (row 1, y=332) -> opens inline Vibe password page directly! */
+    tap(sh, 240, 332);
+    assert(sh->settings_ui.page == MP_SET_PAGE_WIFI_PWD);
+    assert(strcmp(sh->settings_ui.wifi_target_ssid, "OfficeSecure") == 0);
+    assert(sh->settings_ui.draft[0] == '\0');
+
+    /* Type "qwertyui" (8 chars from row 0 cols 0..7: x = 12 + col*46 + 21, y = 212) */
+    for (int col = 0; col < 8; ++col) {
+        tap(sh, 33 + col * 46, 212);
+    }
+    assert(strcmp(sh->settings_ui.draft, "qwertyui") == 0);
+    /* Eye icon toggles reveal */
+    assert(!sh->settings_ui.reveal);
+    tap(sh, 425, 146);
+    assert(sh->settings_ui.reveal);
+    /* Tap Join button (x=389, y=414) -> submits, wipes draft, returns straight to MP_SET_PAGE_WIFI */
+    tap(sh, 389, 414);
+    assert(sh->settings_ui.page == MP_SET_PAGE_WIFI);
+    assert(sh->settings_ui.draft[0] == '\0');
+    assert(sh->settings_ui.wifi_joining && strcmp(sh->settings_ui.wifi_target_ssid, "OfficeSecure") == 0);
+    mp_sim_wifi_last_connect(got_ssid, got_pass, &cnt);
+    assert(cnt == 3u && strcmp(got_ssid, "OfficeSecure") == 0 && strcmp(got_pass, "qwertyui") == 0);
+    mp_sim_wifi_complete_connect(1u);
+    advance(sh, 30);
+    assert(!sh->settings_ui.wifi_joining && !sh->settings_ui.wifi_failed);
+
+    /* 4. Forget button (when connected) clears saved Wi-Fi cleanly */
+    sh->sensors.wifi_online = true;
+    snprintf(sh->sensors.wifi_ssid, sizeof(sh->sensors.wifi_ssid), "OfficeSecure");
+    /* Now OfficeSecure is skipped from nearby list -> 2 nearby APs -> y_btn = 134 + 2*72 + 8 = 286 -> screen y = 96 + 286 + 28 = 410 */
+    tap(sh, 355, 410);
+    assert(mp_sim_wifi_forget_count() == 1u);
+
+    mp_shell_close_settings(sh);
+    mp_sim_wifi_reset();
+}
+
 int main(void)
 {
     mp_store_t store;
@@ -431,6 +517,7 @@ int main(void)
     reset_safety(sh);
     storage_wipe_scope();
     metadata(sh);
+    wifi_vibe_flow(sh);
     uint16_t pixels[64 * 64] = {0};
     mp_canvas_t fb;
     mp_canvas_init(&fb, pixels, 64, 64);

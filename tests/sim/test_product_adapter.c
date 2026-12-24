@@ -175,26 +175,21 @@ int main(void)
     assert(s_state.off);
     s_state.off = false;
 
-    /* Opening Wi-Fi setup from Settings must release product_modal and keep it
-     * released even immediately after ACTIVITY_TOUCH(UP) returns. */
+    /* Opening Wi-Fi from Settings stays inside Pocket's direct Vibe-style
+     * Wi-Fi page (never jumps out to the duplicate SDK SoftAP QR overlay). */
     key_edge(product, 1, true, 4300u);
     product->ops->on_frame(product->context, &ctx, 5000u, 33u);
     key_edge(product, 1, false, 5050u);
     /* Tap row 0 ("Wi-Fi") in Vibe Mode Settings root (x=240, y=130) */
     touch_edge(product, 240, 130, true, 5100u);
     touch_edge(product, 240, 130, false, 5150u);
-    /* Tap primary Wi-Fi setup button right below status card (cy=102..160 -> screen y=198..256, hit y=226) */
+    /* Tap nearby-network area when empty: must stay in Pocket modal UI with 0 SDK setup jumps */
     touch_edge(product, 240, 226, true, 5200u);
     touch_edge(product, 240, 226, false, 5250u);
-    assert(s_wifi_setup_opens == 1u);
-    assert(s_state.boot_stage == 2u);
-    assert(!s_modal);
+    assert(s_wifi_setup_opens == 0u);
+    assert(s_state.boot_stage == 0u);
+    assert(s_modal);
     product->ops->on_frame(product->context, &ctx, 5300u, 33u);
-    assert(!s_modal);
-
-    /* Exiting Wi-Fi setup restores product_modal cleanly on the next frame */
-    s_state.boot_stage = 0u;
-    product->ops->on_frame(product->context, &ctx, 5350u, 33u);
     assert(s_modal);
 
     /* Voice overlay event arrives cleanly */

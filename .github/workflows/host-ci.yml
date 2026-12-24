@@ -67,18 +67,18 @@ jobs:
           test -s .cache/pocket/screens/clock/clock-en.png
 
   host-with-sdk:
-    name: SDK Integration (mosaico-idea-sdk v0.9.2)
+    name: SDK Integration (mosaico-idea-sdk v0.9.3)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Mosaico Pocket
         uses: actions/checkout@v6
 
-      - name: Checkout Mosaico IDEA SDK v0.9.2
+      - name: Checkout Mosaico IDEA SDK v0.9.3
         uses: actions/checkout@v6
         with:
           repository: esp-mosaico/mosaico-idea-sdk
-          ref: v0.9.2
+          ref: v0.9.3
           path: third_party/mosaico-idea-sdk
 
       - name: Set up Python

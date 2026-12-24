@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.3.1 — 2026-12-24
+
+- **Direct Vibe Mode Wi-Fi UX & zero SoftAP/QR jumps (`main/apps/system/app_settings.c`, `main/apps/system/mp_settings_shared.{h,c}`, `main/hw/mp_hw_bridge.h`, `main/hw/mp_subboards_{esp,sim}.c`, `main/shell/mp_shell.{h,c}`, `main/shell/mp_control_center.c`, `main/product_content_adapter.c`, `CMakeLists.txt`)**:
+  - Replaced the multi-hop Wi-Fi setup flow and phone QR portal with Vibe Mode's direct 2-screen flow right inside **Settings → Wi-Fi**: top status card + up to 10 nearby APs (remembered Vibe Mode networks sorted first) + `Rescan` / `Forget` buttons; tapping an open or remembered AP connects in place, while tapping a secured AP opens the inline 4-mode Vibe password keyboard (`abc`/`ABC`/`123`/`#+=`, reveal toggle, 8–63 char guard, dimmed disabled submit state) directly for that SSID and immediately wipes the password draft on submit/cancel.
+  - Unified all Wi-Fi entry points (Settings, Control Center Wi-Fi & XiaoZhi pills, XiaoZhi offline prompt, Shared Info) to open `MP_SET_PAGE_WIFI` directly.
+  - Disabled unused SDK setup UI (`MOSAICO_WITH_WIFI_SETUP_UI OFF`), shrinking `.irisfw` size by **~216 KiB** (`~271 KiB` raw app savings).
+- **Vibe Mode `sysmeta` Wi-Fi inheritance & full-NVS resilience (`mosaico-idea-sdk` `v0.9.3`)**:
+  - Built against [`mosaico-idea-sdk` `v0.9.3`](https://github.com/esp-mosaico/mosaico-idea-sdk/releases/tag/v0.9.3): shares Wi-Fi credentials directly with Vibe Mode's `sysmeta` partition, safely falls back to `WIFI_STORAGE_RAM` with PMK cache invalidation when default `nvs` is full (preventing `ESP_ERR_NVS_NOT_ENOUGH_SPACE` boot failures and `reason=15` 4-way handshake timeouts), and reclaims orphaned third-party IDEA namespaces when default `nvs` is starved while strictly preserving `sysmeta` and active system/product namespaces.
+- **Regression tests & CI**: Added end-to-end direct Wi-Fi flow tests in `tests/sim/test_vibe.c` & `tests/sim/test_product_adapter.c` and updated `.github/workflows/host-ci.yml` to `mosaico-idea-sdk@v0.9.3`.
+- **Prebuilt `.irisfw` release**: Silicon-verified `mosaico-pocket-v1.3.1.irisfw` (`6,266,663 B`, `minimum_recovery_version: 0.3.0`, SHA-256 `7c129db155a63e2beeab4defa8ab8cf61a6126e350c10f9eaede97057efeffe4`, `208.7 KiB` smaller than `v1.3.0`) built against `mosaico-idea-sdk` `v0.9.3`.
+
 ## 1.3.0 — 2026-12-24
 
 - **Photo & Audio Transfer full-stack overhaul (`main/hw/mp_transfer_{http,ble,media}.c`, `main/hw/mp_storage_nand.c`, `main/hw/pocket_share.html`, `tools/pocket_ble_transfer.html`, `main/apps/core/app_vault.c`, `mosaico-idea-sdk` `v0.9.2`)**:

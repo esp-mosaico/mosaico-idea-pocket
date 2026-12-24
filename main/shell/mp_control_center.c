@@ -318,14 +318,14 @@ bool mp_cc_tap(mp_shell_t *sh, int x, int y)
         return true;
     }
 
-    /* Interactive Top Left Wi-Fi Pill -> close CC & launch Wi-Fi setup */
+    /* Interactive Top Left Wi-Fi Pill -> open Vibe-style Wi-Fi Settings directly */
     if (mp_ui_hit_rect(x, y, 28, 6, 144, 48)) {
         if (sh->ctx.haptic) sh->ctx.haptic(&sh->ctx, MP_HAPTIC_CLICK);
         mp_shell_set_cc(sh, false);
         if (sh->ctx.open_wifi_setup) {
             sh->ctx.open_wifi_setup(&sh->ctx);
         } else {
-            mp_shell_toast(sh, en ? "Wi-Fi Setup" : "打开 Wi-Fi 设置");
+            mp_shell_open_settings(sh, MP_SET_PAGE_WIFI);
         }
         return true;
     }
@@ -338,7 +338,7 @@ bool mp_cc_tap(mp_shell_t *sh, int x, int y)
         mp_shell_set_cc(sh, false);
         if (!s->wifi_online || bind == MP_XZ_BIND_WAITING_WIFI) {
             if (sh->ctx.open_wifi_setup) sh->ctx.open_wifi_setup(&sh->ctx);
-            else mp_shell_toast(sh, en ? "Connect Wi-Fi first" : "先连接无线网络");
+            else mp_shell_open_settings(sh, MP_SET_PAGE_WIFI);
         } else if (bind == MP_XZ_BIND_REQUIRED || s->xiaozhi_activation_code[0] != '\0') {
             if (sh->ctx.open_app) sh->ctx.open_app(&sh->ctx, MP_APP_XIAOZHI, 0);
             else if (sh->ctx.open_voice_activation) sh->ctx.open_voice_activation(&sh->ctx);

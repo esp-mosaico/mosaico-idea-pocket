@@ -132,12 +132,18 @@ void mp_shared_tick(mp_ctx_t *ctx, mp_settings_ui_t *ui)
     }
 }
 
-static void button(mp_canvas_t *fb, int x, int y, int w, int h, const char *label, bool on)
+static void button_styled(mp_canvas_t *fb, int x, int y, int w, int h,
+                          const char *label, bool on, bool dim)
 {
     mp_gfx_fill_round_rect(fb, x, y, w, h, 14, on ? MP_C_TEXT : MP_C_HERO);
-    if (!on) mp_gfx_stroke_round_rect(fb, x, y, w, h, 14, 1, MP_C_GRAY5, 95);
+    if (!on) mp_gfx_stroke_round_rect(fb, x, y, w, h, 14, 1, MP_C_GRAY5, dim ? 55 : 95);
     mp_ui_label(fb, (mp_box_t){x, y, w, h}, MP_TYPE_CAPTION, MP_ALIGN_CENTER,
-                label, on ? MP_C_BG : MP_C_TEXT);
+                label, on ? MP_C_BG : (dim ? MP_C_TEXT_SEC : MP_C_TEXT));
+}
+
+static void button(mp_canvas_t *fb, int x, int y, int w, int h, const char *label, bool on)
+{
+    button_styled(fb, x, y, w, h, label, on, false);
 }
 
 /* The same layout maps touches, labels and symbols on both language pages. */
@@ -154,83 +160,125 @@ static char key_at(int layout, int col, int row)
     return keypad[layout][row][col];
 }
 
-static void draw_editor(mp_canvas_t *fb, const mp_settings_ui_t *ui, bool en)
+void mp_vibe_kbd_render(mp_canvas_t *fb, const mp_settings_ui_t *ui, bool en,
+                        const char *hint_left, const char *hint_right, uint16_t hint_right_col,
+                        const char *submit_label, bool submit_ready,
+                        bool secret_mask, bool key_only)
 {
-    bool key = ui->editor == NEW_KEY || ui->editor == CHANGE_KEY;
-    bool hide = !key && mp_vibe_secret(ui->key) && !ui->reveal;
-    char hint[62];
-    snprintf(hint, sizeof(hint), "%s   %u/%u", key ? "a-z   0-9   _" : ui->key,
-             (unsigned)strlen(ui->draft), key ? 15u : 256u);
-    mp_font_draw_aligned(fb, MP_FONT_SM, 24, 97, 274, MP_ALIGN_LEFT, hint, MP_C_TEXT_SEC, 255);
-    if (!key) mp_font_draw_aligned(fb, MP_FONT_SM, 298, 97, 158, MP_ALIGN_RIGHT,
-        en ? "All IDEAs can read" : "所有 IDEA 可读", MP_C_ORANGE, 255);
+    bool hide = secret_mask && !ui->reveal;
+    if (hint_left && hint_left[0]) {
+        mp_font_draw_aligned(fb, MP_FONT_SM, 24, 97, 290, MP_ALIGN_LEFT,
+                             hint_left, MP_C_TEXT_SEC, 255);
+    }
+    if (hint_right && hint_right[0]) {
+        mp_font_draw_aligned(fb, MP_FONT_SM, 314, 97, 142, MP_ALIGN_RIGHT,
+                             hint_right, hint_right_col, 255);
+    }
     mp_gfx_fill_round_rect(fb, 22, 120, 436, 52, 14, MP_C_CARD);
     mp_gfx_stroke_round_rect(fb, 22, 120, 436, 52, 14, 1, MP_C_GRAY5, MP_BORDER_CARD_A);
+
+    char masked[68];
     const char *tail = ui->draft;
-    if (hide) tail = *tail ? "********" : "";
+    if (hide) {
+        size_t len = strlen(ui->draft);
+        if (len > 32u) len = 32u;
+        memset(masked, '*', len);
+        masked[len] = '\0';
+        tail = masked;
+    }
     while (*tail && mp_font_measure(MP_FONT_BODY, tail) > 342) {
         do tail++; while (((unsigned char)*tail & 0xc0) == 0x80);
     }
     mp_font_draw_aligned(fb, MP_FONT_BODY, 34, 130, 348, MP_ALIGN_LEFT,
                          ui->waiting ? "..." : *tail ? tail : "_", MP_C_TEXT, 255);
-    if (!key && mp_vibe_secret(ui->key)) mp_vibe_icon(fb, hide ? MP_VI_EYE : MP_VI_HIDE, 425, 146);
+    if (secret_mask) mp_vibe_icon(fb, hide ? MP_VI_EYE : MP_VI_HIDE, 425, 146);
+
     for (int row = 0; row < 3; ++row) for (int col = 0; col < 10; ++col) {
         char text[2] = {key_at(ui->keyboard, col, row), 0};
-        bool allowed = !key || strchr("abcdefghijklmnopqrstuvwxyz0123456789_", text[0]);
+        bool allowed = !key_only || strchr("abcdefghijklmnopqrstuvwxyz0123456789_", text[0]);
         if (allowed && *text != ' ') button(fb, 12 + col * 46, 184 + row * 64, 42, 58, text, false);
     }
-    button(fb, 20, 380, 86, 68, ui->keyboard == 0 ? (key ? "123" : "ABC") :
-           ui->keyboard == 1 ? "123" : !key && ui->keyboard == 2 ? "#+=" : "abc", false);
-    button(fb, 112, 380, 112, 68, key ? "_" : en ? "Space" : "空格", false);
+    button(fb, 20, 380, 86, 68, ui->keyboard == 0 ? (key_only ? "123" : "ABC") :
+           ui->keyboard == 1 ? "123" : !key_only && ui->keyboard == 2 ? "#+=" : "abc", false);
+    button(fb, 112, 380, 112, 68, key_only ? "_" : en ? "Space" : "空格", false);
     button(fb, 230, 380, 82, 68, "", false);
     mp_vibe_icon(fb, MP_VI_BACKSPACE, 271, 414);
-    button(fb, 318, 380, 142, 68, ui->editor == NEW_KEY ? (en ? "Next" : "下一步") :
-           (en ? "Save" : "保存"), *ui->draft && !ui->waiting);
+    bool can_submit = submit_ready && !ui->waiting;
+    button_styled(fb, 318, 380, 142, 68, submit_label, can_submit, !can_submit);
 }
 
-static void edit_key(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int y)
+int mp_vibe_kbd_tap(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int y,
+                    size_t max_len, bool secret_mask, bool key_only, bool submit_ready)
 {
-    bool key = ui->editor == NEW_KEY || ui->editor == CHANGE_KEY;
     size_t n = strlen(ui->draft);
     char c = 0;
-    if (y >= 120 && y < 172 && x >= 390 && !key && mp_vibe_secret(ui->key)) {
+    if (y >= 120 && y < 172 && x >= 390 && secret_mask) {
         ui->reveal = !ui->reveal;
     } else if (y >= 184 && y < 376 && x >= 10 && x < 470) {
         c = key_at(ui->keyboard, (x - 10) / 46, (y - 184) / 64);
-        if (c == ' ' || (key && !strchr("abcdefghijklmnopqrstuvwxyz0123456789_", c))) return;
+        if (c == ' ' || (key_only && !strchr("abcdefghijklmnopqrstuvwxyz0123456789_", c))) return 0;
     } else if (y >= 380 && y < 448 && x >= 20 && x < 460) {
-        if (x < 110) ui->keyboard = key ? (ui->keyboard == 0 ? 2 : 0) : (ui->keyboard + 1) % 4;
-        else if (x < 227) c = key ? '_' : ' ';
+        if (x < 110) ui->keyboard = key_only ? (ui->keyboard == 0 ? 2 : 0) : (ui->keyboard + 1) % 4;
+        else if (x < 227) c = key_only ? '_' : ' ';
         else if (x < 315) {
             if (n) {
                 do --n; while (n && ((unsigned char)ui->draft[n] & 0xc0) == 0x80);
                 memset(ui->draft + n, 0, sizeof(ui->draft) - n);
             }
-        } else if (n) {
-            if (key && !mp_vibe_user_key(ui->draft)) {
-                notify(ctx, "请使用其他字段名", "Reserved or invalid key");
-                return;
-            }
-            if (ui->editor == NEW_KEY) {
-                for (unsigned i = 0; i < ui->info.count; ++i)
-                    if (!strcmp(ui->info.keys[i], ui->draft)) {
-                        notify(ctx, "字段已存在", "Key already exists");
-                        return;
-                    }
-                strcpy(ui->key, ui->draft);
-                clear_draft(ui);
-                ui->editor = NEW_VALUE;
-            } else {
-                mp_shared_submit(ctx, ui, ui->editor == CHANGE_KEY ? MP_VIBE_RENAME :
-                                 ui->editor == NEW_VALUE ? MP_VIBE_ADD : MP_VIBE_EDIT, ui->draft);
-            }
+        } else {
+            mp_shell_feedback(ctx);
+            return submit_ready ? 1 : -1;
         }
-    } else return;
-    if (c && n < (key ? MP_SHARED_KEY : MP_SHARED_VALUE) - 1u) {
+    } else {
+        return 0;
+    }
+    if (c && n < max_len && n + 1u < sizeof(ui->draft)) {
         ui->draft[n] = c;
         ui->draft[n + 1] = 0;
     }
     mp_shell_feedback(ctx);
+    return 0;
+}
+
+static void draw_editor(mp_canvas_t *fb, const mp_settings_ui_t *ui, bool en)
+{
+    bool key = ui->editor == NEW_KEY || ui->editor == CHANGE_KEY;
+    char hint[62];
+    snprintf(hint, sizeof(hint), "%s   %u/%u", key ? "a-z   0-9   _" : ui->key,
+             (unsigned)strlen(ui->draft), key ? 15u : 256u);
+    mp_vibe_kbd_render(fb, ui, en, hint,
+                       key ? NULL : (en ? "All IDEAs can read" : "所有 IDEA 可读"),
+                       MP_C_ORANGE,
+                       ui->editor == NEW_KEY ? (en ? "Next" : "下一步") : (en ? "Save" : "保存"),
+                       *ui->draft != '\0',
+                       !key && mp_vibe_secret(ui->key), key);
+}
+
+static void edit_key(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int y)
+{
+    bool key = ui->editor == NEW_KEY || ui->editor == CHANGE_KEY;
+    int action = mp_vibe_kbd_tap(ctx, ui, x, y,
+                                 (key ? MP_SHARED_KEY : MP_SHARED_VALUE) - 1u,
+                                 !key && mp_vibe_secret(ui->key), key,
+                                 ui->draft[0] != '\0');
+    if (action != 1) return;
+    if (key && !mp_vibe_user_key(ui->draft)) {
+        notify(ctx, "请使用其他字段名", "Reserved or invalid key");
+        return;
+    }
+    if (ui->editor == NEW_KEY) {
+        for (unsigned i = 0; i < ui->info.count; ++i)
+            if (!strcmp(ui->info.keys[i], ui->draft)) {
+                notify(ctx, "字段已存在", "Key already exists");
+                return;
+            }
+        strcpy(ui->key, ui->draft);
+        clear_draft(ui);
+        ui->editor = NEW_VALUE;
+    } else {
+        mp_shared_submit(ctx, ui, ui->editor == CHANGE_KEY ? MP_VIBE_RENAME :
+                         ui->editor == NEW_VALUE ? MP_VIBE_ADD : MP_VIBE_EDIT, ui->draft);
+    }
 }
 
 void mp_shared_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *fb)

@@ -525,6 +525,12 @@ void mp_shell_open_settings(mp_shell_t *sh, uint8_t page)
     mp_settings_init_ui(&sh->settings_ui, page);
     if (page == MP_SET_PAGE_SHARED || page == MP_SET_PAGE_IDEAS)
         mp_shared_open(&sh->ctx, &sh->settings_ui, page);
+    if (page == MP_SET_PAGE_WIFI) {
+        sh->settings_ui.wifi_scanning = true;
+        sh->settings_ui.wifi_scan_ms = 0u;
+        sh->settings_ui.wifi_scan_gen = mp_hw_wifi_scan_generation();
+        if (sh->ctx.wifi_scan_start) sh->ctx.wifi_scan_start(&sh->ctx);
+    }
     sh->settings_open = true;
     mp_mcp_context_changed();
     if (sh->ctx.haptic) sh->ctx.haptic(&sh->ctx, MP_HAPTIC_CLICK);

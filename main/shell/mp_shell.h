@@ -50,6 +50,7 @@ typedef struct {
 typedef enum {
     MP_SET_PAGE_ROOT = 0,
     MP_SET_PAGE_WIFI,
+    MP_SET_PAGE_WIFI_PWD,
     MP_SET_PAGE_XIAOZHI,
     MP_SET_PAGE_DISPLAY,
     MP_SET_PAGE_SOUND,
@@ -95,6 +96,11 @@ typedef struct {
     uint32_t reset_hold_ms; /* 0..3000 ms progress */
     bool     wifi_scanning;
     uint32_t wifi_scan_ms;
+    uint32_t wifi_scan_gen;
+    bool     wifi_joining;
+    bool     wifi_failed;
+    uint32_t wifi_join_seq;
+    char     wifi_target_ssid[33];
     uint8_t  tz_last_state;
     bool     tz_manual_pending;
     bool     scrolled;
