@@ -9,7 +9,7 @@
   {"id": 9, "slug": "noise", "zh": "白噪音", "en": "Noise", "icon": "noise", "symbol": "mp_app_noise", "order": 28, "category": 4, "file": "focus/app_noise.c"},
   {"id": 10, "slug": "stocks", "zh": "股市行情", "en": "Markets", "icon": "streak", "symbol": "mp_app_streak", "order": 11, "category": 1, "file": "desk/app_markets.c"},
   {"id": 11, "slug": "light", "zh": "补光灯", "en": "Light", "icon": "light", "symbol": "mp_app_light", "order": 5, "category": 0, "file": "core/app_light.c"},
-  {"id": 12, "slug": "level", "zh": "水平罗盘", "en": "Level", "icon": "level", "symbol": "mp_app_level", "order": 16, "category": 2, "file": "tools/app_level.c"},
+  {"id": 12, "slug": "level", "zh": "水平磁探", "en": "Level", "icon": "level", "symbol": "mp_app_level", "order": 16, "category": 2, "file": "tools/app_level.c"},
   {"id": 13, "slug": "meters", "zh": "环境监测", "en": "Meters", "icon": "meters", "symbol": "mp_app_meters", "order": 17, "category": 2, "file": "tools/app_meters.c"},
   {"id": 14, "slug": "calc", "zh": "计算器", "en": "Calc", "icon": "remote", "symbol": "mp_app_remote", "order": 14, "category": 2, "file": "tools/app_calculator.c"},
   {"id": 15, "slug": "workout", "zh": "健身", "en": "Workout", "icon": "workout", "symbol": "mp_app_workout", "order": 29, "category": 4, "file": "focus/app_workout.c"},

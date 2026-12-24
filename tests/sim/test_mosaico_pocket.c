@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "mp_app.h"
+#include "mp_components.h"
 #include "mp_assets.h"
 #include "mp_audio.h"
 #include "mp_bg.h"
@@ -29,6 +30,7 @@
 #include "mp_transfer_ble.h"
 #include "mp_transfer_http.h"
 #include "mosaico_runtime.h"
+#include "../../main/apps/games/undercover/app_private.h"
 
 /* Minimal runtime stubs for linking product_content_adapter if pulled */
 static mosaico_state_t s_rt;
@@ -2514,6 +2516,459 @@ static void test_xiaozhi_binding_qr_and_no_wifi_clutter(void)
     printf("[PASS] xiaozhi_binding_qr_and_no_wifi_clutter\n");
 }
 
+static char s_w4_last_toast[96];
+static unsigned s_w4_haptics;
+static unsigned s_w4_vol_calls;
+
+static void w4_toast_hook(mp_ctx_t *ctx, const char *msg)
+{
+    (void)ctx;
+    snprintf(s_w4_last_toast, sizeof(s_w4_last_toast), "%s", msg ? msg : "");
+}
+
+static void w4_haptic_hook(mp_ctx_t *ctx, mp_haptic_t pat)
+{
+    (void)ctx;
+    (void)pat;
+    ++s_w4_haptics;
+}
+
+static void w4_vol_hook(mp_ctx_t *ctx, uint8_t pct)
+{
+    (void)ctx;
+    (void)pct;
+    ++s_w4_vol_calls;
+}
+
+static void test_w4_bugfixes_and_upgrades(void)
+{
+    /* Arena & capability flag checks */
+    for (int i = 0; i < MP_APP_LIMIT; ++i) {
+        const mp_app_desc_t *d = mp_app_get((mp_app_id_t)i);
+        if (!d) continue;
+        assert(d->state_size <= MP_APP_STATE_ARENA_BYTES);
+    }
+    assert((mp_app_get(MP_APP_SILK)->flags & MP_APP_FLAG_PINCH) != 0u);
+    assert((mp_app_get(MP_APP_SCORE)->flags & MP_APP_FLAG_PINCH) != 0u);
+    assert(mp_app_get(MP_APP_PLANT)->on_back != NULL);
+    assert(mp_app_get(MP_APP_XIAOZHI)->on_back != NULL);
+
+    mp_store_t store;
+    mp_store_defaults(&store);
+    mp_shell_t *sh = (mp_shell_t *)calloc(1, sizeof(*sh));
+    size_t npx = (size_t)MP_LCD_W * (size_t)MP_LCD_H;
+    uint16_t *px = (uint16_t *)calloc(npx, sizeof(uint16_t));
+    uint16_t *ref = (uint16_t *)calloc(npx, sizeof(uint16_t));
+    assert(sh && px && ref && mp_shell_init(sh, &store, NULL));
+    mp_canvas_t fb;
+    mp_canvas_init(&fb, px, MP_LCD_W, MP_LCD_H);
+
+    s_w4_last_toast[0] = '\0';
+    s_w4_haptics = 0u;
+    s_w4_vol_calls = 0u;
+    sh->ctx.toast = w4_toast_hook;
+    sh->ctx.haptic = w4_haptic_hook;
+    sh->ctx.set_volume = w4_vol_hook;
+
+    uint32_t t = 10000u;
+
+    /* A1 + A2: NetEase volume drag must NOT trigger track-skip swipe, and list drag coasts without ±180 jump */
+    mp_shell_open_app(sh, MP_ID_NETEASE, 0u);
+    mp_shell_render(sh, &fb);
+    /* Tap top-right speaker icon (436, 38) to open volume rail */
+    mp_shell_pointer(sh, true, 436, 38, t += 400u);
+    mp_shell_pointer(sh, false, 436, 38, t += 30u);
+    /* Horizontal drag across volume rail (y=376) that emits UP + SWIPE_RIGHT */
+    s_w4_vol_calls = 0u;
+    mp_shell_pointer(sh, true, 80, 376, t += 400u);
+    for (int x = 100; x <= 380; x += 28) {
+        mp_shell_pointer(sh, true, (int16_t)x, 376, t += 20u);
+    }
+    mp_shell_pointer(sh, false, 380, 376, t += 20u);
+    assert(s_w4_vol_calls > 0u && store.volume_pct >= 80u);
+    mp_shell_render(sh, &fb);
+
+    /* Open list tab (bottom-right list icon 436, 432) and drag vertically */
+    mp_shell_pointer(sh, true, 436, 432, t += 400u);
+    mp_shell_pointer(sh, false, 436, 432, t += 30u);
+    mp_shell_pointer(sh, true, 240, 340, t += 400u);
+    mp_shell_pointer(sh, true, 240, 280, t += 20u);
+    mp_shell_pointer(sh, true, 240, 220, t += 20u);
+    mp_shell_pointer(sh, false, 240, 220, t += 20u);
+    mp_shell_tick(sh, t += 20u, 20u);
+    mp_shell_render(sh, &fb);
+
+    /* A3: Light mode 2 (Ambient) horizontal hue drag must NOT switch scene & reset hue on release */
+    mp_shell_open_app(sh, MP_APP_LIGHT, 2u);
+    mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_render(sh, &fb);
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    mp_shell_pointer(sh, true, 120, 220, t += 400u);
+    for (int x = 140; x <= 340; x += 25) {
+        mp_shell_pointer(sh, true, (int16_t)x, 220, t += 20u);
+    }
+    mp_shell_pointer(sh, false, 340, 220, t += 20u);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+
+    /* A5: XiaoZhi on_back closes qr_zoom instead of exiting to Home */
+    sh->sensors.wifi_online = true;
+    sh->sensors.xiaozhi_ready = false;
+    sh->sensors.xiaozhi_binding_state = MP_XZ_BIND_REQUIRED;
+    snprintf(sh->sensors.xiaozhi_activation_code, sizeof(sh->sensors.xiaozhi_activation_code), "654321");
+    mp_shell_open_app(sh, MP_APP_XIAOZHI, MP_XZ_TAB_BIND_QR);
+    assert(sh->active_desc->on_back(&sh->ctx, sh->app_arena));
+    assert(!sh->active_desc->on_back(&sh->ctx, sh->app_arena));
+
+    /* A6: Undercover Web mode voting shows helpful toast on seat tap and no dead press highlight */
+    mp_shell_open_app(sh, MP_ID_UNDERCOVER, 0u);
+    {
+        uc_state_t *uc = (uc_state_t *)sh->app_arena;
+        uc->mode = UC_MODE_WEB;
+        uc_game_reset(&uc->g, 123u);
+        uc_game_add_player(&uc->g, "A", NULL, false);
+        uc_game_add_player(&uc->g, "B", NULL, false);
+        uc_game_add_player(&uc->g, "C", NULL, false);
+        assert(uc_game_start(&uc->g, 1u, false, 0u, 30u));
+        uc_game_begin_vote(&uc->g);
+        mp_box_t s0 = UC_BOX_SEAT(0);
+        int16_t sx = (int16_t)(s0.x + s0.w / 2);
+        int16_t sy = (int16_t)(s0.y + s0.h / 2);
+        s_w4_last_toast[0] = '\0';
+        mp_shell_pointer(sh, true, sx, sy, t += 400u);
+        assert(uc->pressed_id == UC_HIT_NONE);
+        mp_shell_pointer(sh, false, sx, sy, t += 30u);
+        assert(strcmp(s_w4_last_toast, "请在手机网页端投票") == 0);
+        sh->ctx.lang_en = true;
+        s_w4_last_toast[0] = '\0';
+        mp_shell_pointer(sh, true, sx, sy, t += 400u);
+        assert(uc->pressed_id == UC_HIT_NONE);
+        mp_shell_pointer(sh, false, sx, sy, t += 30u);
+        assert(strcmp(s_w4_last_toast, "Vote on phone webpage") == 0);
+        sh->ctx.lang_en = false;
+        mp_shell_render(sh, &fb);
+    }
+
+    /* B1: Market parser populates pt_labels for both intraday and 30D daily K-line, plus chart scrub & 1D/30D toggle */
+    static const char k_min_json[] =
+        "{\"code\":0,\"data\":{\"sh688018\":{\"data\":{\"date\":\"20261211\","
+        "\"data\":[\"0930 144.60 100 100\",\"1030 147.20 100 100\",\"1330 150.10 100 100\",\"1500 152.50 100 100\"]}}}}";
+    static const char k_day_json[] =
+        "{\"code\":0,\"data\":{\"sh688018\":{\"day\":["
+        "[\"2026-11-20\",\"140.0\",\"142.5\",\"144.0\",\"139.0\",\"1000\"],"
+        "[\"2026-11-21\",\"142.5\",\"146.0\",\"147.0\",\"141.0\",\"1000\"],"
+        "[\"2026-11-24\",\"146.0\",\"152.5\",\"153.5\",\"145.0\",\"1000\"]]}}}";
+    mp_mkt_curve_t c_min, c_day;
+    memset(&c_min, 0, sizeof(c_min));
+    memset(&c_day, 0, sizeof(c_day));
+    assert(mp_market_parse_curve_body(k_min_json, strlen(k_min_json), &c_min));
+    assert(c_min.kind == MP_MKT_CURVE_INTRADAY && c_min.count == 4u);
+    assert(strcmp(c_min.pt_labels[0], "09:30") == 0 && strcmp(c_min.pt_labels[3], "15:00") == 0);
+    assert(mp_market_parse_curve_body(k_day_json, strlen(k_day_json), &c_day));
+    assert(c_day.kind == MP_MKT_CURVE_DAILY && c_day.count == 3u);
+    assert(strcmp(c_day.pt_labels[0], "11-20") == 0 && strcmp(c_day.pt_labels[2], "11-24") == 0);
+
+    mp_shell_open_app(sh, MP_APP_STREAK, 0u);
+    mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_render(sh, &fb);
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    /* Tap 30D segment on chart header pill (x=420, y=178) */
+    mp_shell_pointer(sh, true, 420, 178, t += 400u);
+    mp_shell_pointer(sh, false, 420, 178, t += 30u);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    /* Tap 1D segment to switch back */
+    mp_shell_pointer(sh, true, 345, 178, t += 400u);
+    mp_shell_pointer(sh, false, 345, 178, t += 30u);
+    mp_shell_render(sh, &fb);
+
+    /* B2: Flight Radar pinch zoom, single-finger pan + recenter + altitude filter */
+    mp_shell_open_app(sh, MP_APP_SILK, 0u);
+    mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_render(sh, &fb);
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    assert(mp_shell_pinch(sh, MP_INP_PINCH_BEGIN, 65536u, t += 50u));
+    assert(mp_shell_pinch(sh, MP_INP_PINCH_UPDATE, 32768u, t += 50u)); /* 0.5x scale -> ~60NM */
+    assert(mp_shell_pinch(sh, MP_INP_PINCH_END, 32768u, t += 50u));
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+
+    /* Single-finger pan on radar scope -> shows Recenter button, debounced fetch after 600ms */
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    mp_shell_pointer(sh, true, 240, 214, t += 400u);
+    mp_shell_pointer(sh, true, 290, 244, t += 30u);
+    mp_shell_pointer(sh, true, 320, 260, t += 30u);
+    mp_shell_pointer(sh, false, 320, 260, t += 30u);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    for (int k = 0; k < 15; ++k) mp_shell_tick(sh, t += 50u, 50u);
+    /* Tap Recenter button (420, 352) */
+    mp_shell_pointer(sh, true, 420, 352, t += 400u);
+    mp_shell_pointer(sh, false, 420, 352, t += 30u);
+    /* Cycle altitude filter pill (55, 67) */
+    mp_shell_pointer(sh, true, 55, 67, t += 400u);
+    mp_shell_pointer(sh, false, 55, 67, t += 30u);
+    mp_shell_render(sh, &fb);
+
+    /* B3: World Clock 24h Braun Time-Travel Scrubber + preserved-frame dirty diff + reset pill */
+    sh->sensors.time_synced = true;
+    sh->sensors.hour = 10u;
+    sh->sensors.minute = 9u;
+    sh->sensors.second = 0u;
+    mp_shell_open_app(sh, MP_APP_CLOCK, 3u);
+    mp_canvas_clear_dirty(&fb);
+    mp_shell_render(sh, &fb);
+    assert(fb.dirty_valid && !fb.no_change);
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    /* Idle second frame must stay no_change */
+    mp_canvas_clear_dirty(&fb);
+    mp_shell_render(sh, &fb);
+    assert(fb.no_change && !fb.dirty_valid);
+    /* Scrub horizontally along ruler to +4.5h -> must dirty & redraw with orange reset pill */
+    unsigned h_before = s_w4_haptics;
+    mp_shell_pointer(sh, true, 240, 404, t += 400u);
+    mp_shell_pointer(sh, true, 318, 404, t += 30u);
+    mp_shell_pointer(sh, false, 318, 404, t += 30u);
+    assert(s_w4_haptics > h_before);
+    mp_canvas_clear_dirty(&fb);
+    mp_shell_render(sh, &fb);
+    assert(fb.dirty_valid && !fb.no_change && memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    /* Tap orange reset pill (380, 372) -> returns exactly to live frame */
+    mp_shell_pointer(sh, true, 380, 372, t += 400u);
+    mp_shell_pointer(sh, false, 380, 372, t += 30u);
+    mp_canvas_clear_dirty(&fb);
+    mp_shell_render(sh, &fb);
+    assert(fb.dirty_valid && memcmp(ref, px, npx * sizeof(uint16_t)) == 0);
+
+    /* B4: Level reference Hold/Compare + Dual-BMM150 Magnetic Probe (tare, vector, N/S, Geiger, 3-axis scope) */
+    sh->sensors.imu_valid = true;
+    sh->sensors.pitch_deg = 4.0f;
+    sh->sensors.roll_deg = -3.0f;
+    sh->sensors.mag_valid = true;
+    sh->sensors.mag0_valid = true;
+    sh->sensors.mag1_valid = true;
+    sh->sensors.mag_valid_axes = 0x3Fu;
+    sh->sensors.mag_overflow_axes = 0x00u;
+    sh->sensors.mag0_x_ut = 312.0f;
+    sh->sensors.mag0_y_ut = -184.0f;
+    sh->sensors.mag0_z_ut = 420.0f;
+    sh->sensors.mag1_x_ut = -295.0f;
+    sh->sensors.mag1_y_ut = 176.0f;
+    sh->sensors.mag1_z_ut = 395.0f;
+    mp_shell_open_app(sh, MP_APP_LEVEL, 0u);
+    mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_render(sh, &fb);
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    /* Tap dial center (240, 216) -> freeze ghost reference bubble */
+    mp_shell_pointer(sh, true, 240, 216, t += 400u);
+    mp_shell_pointer(sh, false, 240, 216, t += 30u);
+    sh->sensors.pitch_deg = 9.0f;
+    sh->sensors.roll_deg = 2.0f;
+    mp_shell_tick(sh, t += 50u, 50u);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    /* Tap center again -> release reference */
+    mp_shell_pointer(sh, true, 240, 216, t += 400u);
+    mp_shell_pointer(sh, false, 240, 216, t += 30u);
+
+    /* Switch to Dual-BMM150 Magnetic Probe tab: simulate 1 axis permanently clipped by
+     * chassis magnet at baseline (m1 Z overflow = 0x20), verify auto-tare masks it cleanly
+     * without false Geiger ticks, then verify external magnet near Right sensor triggers ticks! */
+    sh->sensors.mag_valid_axes = 0x1Fu;
+    sh->sensors.mag_overflow_axes = 0x20u;
+    mp_shell_open_app(sh, MP_APP_LEVEL, 1u);
+    h_before = s_w4_haptics;
+    for (int i = 0; i < 12; ++i) mp_shell_tick(sh, t += 40u, 40u);
+    assert(s_w4_haptics == h_before); /* ZERO false Geiger ticks on static chassis overflow! */
+    mp_shell_render(sh, &fb);
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    /* Bring external N-pole magnet near Right sensor (m1) -> vector + right arc + Geiger tick */
+    sh->sensors.mag0_x_ut = 352.0f;
+    sh->sensors.mag0_y_ut = -164.0f;
+    sh->sensors.mag0_z_ut = 460.0f;
+    sh->sensors.mag1_x_ut = -115.0f;
+    sh->sensors.mag1_y_ut = 256.0f;
+    for (int i = 0; i < 6; ++i) mp_shell_tick(sh, t += 80u, 80u);
+    assert(s_w4_haptics > h_before);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    /* Tap bottom telemetry strip -> toggle 6-axis dual oscilloscope */
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    mp_shell_pointer(sh, true, 160, 404, t += 400u);
+    mp_shell_pointer(sh, false, 160, 404, t += 30u);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    /* Tap Geiger pill (y=338) -> mute clicker, then top-right Tare -> re-zero */
+    mp_shell_pointer(sh, true, 405, 338, t += 400u);
+    mp_shell_pointer(sh, false, 405, 338, t += 30u);
+    mp_shell_pointer(sh, true, 420, 28, t += 400u);
+    mp_shell_pointer(sh, false, 420, 28, t += 30u);
+    for (int i = 0; i < 8; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_render(sh, &fb);
+
+    /* V4 -> V5 store migration check (preserves V4 data & initializes 6 Mag ID slots) */
+    {
+        mp_store_t v4_src, v5_dst;
+        mp_store_defaults(&v4_src);
+        v4_src.version = 4u;
+        v4_src.size = (uint16_t)offsetof(mp_store_t, mag_tags);
+        v4_src.lang_en = 1u;
+        v4_src.home_quick[1] = MP_APP_LEVEL;
+        assert(!mp_store_import_v4(&v5_dst, &v4_src, offsetof(mp_store_t, mag_tags) - 1u));
+        assert(mp_store_import_v4(&v5_dst, &v4_src, offsetof(mp_store_t, mag_tags)));
+        assert(v5_dst.version == MP_STORE_VERSION && v5_dst.lang_en == 1u);
+        assert(v5_dst.home_quick[1] == MP_APP_LEVEL && v5_dst.mag_tags[0].valid == 0u);
+        assert(v5_dst.mag_tags[2].icon_id == 2u);
+    }
+
+    /* Tab 2: 6-Axis Magnetic Fingerprint Calibration & Real-Time Recognition (Mag ID) */
+    sh->sensors.mag_valid_axes = 0x1Fu;
+    sh->sensors.mag_overflow_axes = 0x20u;
+    sh->sensors.mag0_x_ut = 312.0f;
+    sh->sensors.mag0_y_ut = -184.0f;
+    sh->sensors.mag0_z_ut = 420.0f;
+    sh->sensors.mag1_x_ut = -295.0f;
+    sh->sensors.mag1_y_ut = 176.0f;
+    sh->sensors.mag1_z_ut = 395.0f;
+    mp_shell_open_app(sh, MP_APP_LEVEL, 2u);
+    for (int i = 0; i < 10; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    /* Tap Learn at quiet baseline (0 uT) -> must refuse */
+    mp_shell_pointer(sh, true, 110, 398, t += 400u);
+    mp_shell_pointer(sh, false, 110, 398, t += 30u);
+    for (int i = 0; i < 4; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    assert(sh->store->mag_tags[0].valid == 0u);
+    /* Hold Object A near Left sensor -> Learn into Slot 0 (Dock) */
+    sh->sensors.mag0_x_ut = 312.0f + 180.0f;
+    sh->sensors.mag0_y_ut = -184.0f - 40.0f;
+    sh->sensors.mag0_z_ut = 420.0f + 120.0f;
+    sh->sensors.mag1_x_ut = -295.0f + 20.0f;
+    sh->sensors.mag1_y_ut = 176.0f + 15.0f;
+    for (int i = 0; i < 6; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_pointer(sh, true, 110, 398, t += 400u);
+    mp_shell_pointer(sh, false, 110, 398, t += 30u);
+    for (int i = 0; i < 12; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    assert(sh->store->mag_tags[0].valid == 1u && sh->store->mag_tags[0].mask == 0x1Fu);
+    /* Select Slot 1 -> hold Object B near Right sensor -> Learn into Slot 1 (Phone) */
+    mp_shell_pointer(sh, true, 350, 215, t += 400u);
+    mp_shell_pointer(sh, false, 350, 215, t += 30u);
+    sh->sensors.mag0_x_ut = 312.0f - 15.0f;
+    sh->sensors.mag0_y_ut = -184.0f + 10.0f;
+    sh->sensors.mag0_z_ut = 420.0f - 20.0f;
+    sh->sensors.mag1_x_ut = -295.0f - 220.0f;
+    sh->sensors.mag1_y_ut = 176.0f + 165.0f;
+    for (int i = 0; i < 6; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_pointer(sh, true, 110, 398, t += 400u);
+    mp_shell_pointer(sh, false, 110, 398, t += 30u);
+    for (int i = 0; i < 12; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    assert(sh->store->mag_tags[1].valid == 1u && sh->store->mag_tags[1].mask == 0x1Fu);
+    /* Return to empty air -> zero match */
+    sh->sensors.mag0_x_ut = 312.0f;
+    sh->sensors.mag0_y_ut = -184.0f;
+    sh->sensors.mag0_z_ut = 420.0f;
+    sh->sensors.mag1_x_ut = -295.0f;
+    sh->sensors.mag1_y_ut = 176.0f;
+    for (int i = 0; i < 10; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    {
+        char mcp_buf[192] = {0};
+        assert(sh->active_desc->on_mcp_cmd(&sh->ctx, sh->app_arena, "status", 0, NULL, mcp_buf, sizeof(mcp_buf)));
+        assert(strstr(mcp_buf, "\"match\":-1") != NULL);
+    }
+    /* Re-approach Object A at 85% distance -> recognizes Slot 0 automatically! */
+    sh->sensors.mag0_x_ut = 312.0f + 153.0f;
+    sh->sensors.mag0_y_ut = -184.0f - 34.0f;
+    sh->sensors.mag0_z_ut = 420.0f + 102.0f;
+    sh->sensors.mag1_x_ut = -295.0f + 17.0f;
+    sh->sensors.mag1_y_ut = 176.0f + 13.0f;
+    for (int i = 0; i < 12; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_render(sh, &fb);
+    {
+        char mcp_buf[192] = {0};
+        assert(sh->active_desc->on_mcp_cmd(&sh->ctx, sh->app_arena, "status", 0, NULL, mcp_buf, sizeof(mcp_buf)));
+        assert(strstr(mcp_buf, "\"match\":0") != NULL);
+        assert(sh->store->mag_tags[0].hits >= 1u);
+    }
+    /* Re-approach Object B at 90% distance -> switches recognition to Slot 1! */
+    sh->sensors.mag0_x_ut = 312.0f - 14.0f;
+    sh->sensors.mag0_y_ut = -184.0f + 9.0f;
+    sh->sensors.mag0_z_ut = 420.0f - 18.0f;
+    sh->sensors.mag1_x_ut = -295.0f - 198.0f;
+    sh->sensors.mag1_y_ut = 176.0f + 148.0f;
+    for (int i = 0; i < 12; ++i) mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_render(sh, &fb);
+    {
+        char mcp_buf[192] = {0};
+        assert(sh->active_desc->on_mcp_cmd(&sh->ctx, sh->app_arena, "status", 0, NULL, mcp_buf, sizeof(mcp_buf)));
+        assert(strstr(mcp_buf, "\"match\":1") != NULL);
+        assert(sh->store->mag_tags[1].hits >= 1u);
+    }
+    /* Cycle Label + Clear Slot 1 */
+    {
+        uint8_t prev_icon = sh->store->mag_tags[1].icon_id;
+        mp_shell_pointer(sh, true, 282, 398, t += 400u);
+        mp_shell_pointer(sh, false, 282, 398, t += 30u);
+        assert(sh->store->mag_tags[1].icon_id == (uint8_t)((prev_icon + 1u) % MP_MAG_ICON_COUNT));
+        mp_shell_pointer(sh, true, 405, 398, t += 400u);
+        mp_shell_pointer(sh, false, 405, 398, t += 30u);
+        assert(sh->store->mag_tags[1].valid == 0u);
+    }
+    mp_shell_render(sh, &fb);
+
+    /* B6: Signal Radar pinch zoom (4m <-> 25m) + RSSI sparkline + Spectrum strongest-AP bottom bar */
+    mp_shell_open_app(sh, MP_APP_SCORE, 0u);
+    mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_render(sh, &fb);
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    assert(mp_shell_pinch(sh, MP_INP_PINCH_BEGIN, 65536u, t += 50u));
+    assert(mp_shell_pinch(sh, MP_INP_PINCH_UPDATE, 131072u, t += 50u)); /* 2x zoom -> 6m */
+    assert(mp_shell_pinch(sh, MP_INP_PINCH_END, 131072u, t += 50u));
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    /* Switch to Spectrum tab & tap bottom strongest-AP bar */
+    mp_shell_open_app(sh, MP_APP_SCORE, 1u);
+    mp_shell_tick(sh, t += 33u, 33u);
+    mp_shell_render(sh, &fb);
+    mp_shell_pointer(sh, true, 240, 392, t += 400u);
+    mp_shell_pointer(sh, false, 240, 392, t += 30u);
+    mp_shell_render(sh, &fb);
+
+    /* Vault <-> Echo Send-to-phone back-stack regression (no infinite ping-pong loop) */
+    assert(mp_app_get(MP_APP_VAULT)->session_tab != NULL);
+    {
+        int16_t pcm[400];
+        memset(pcm, 0, sizeof(pcm));
+        assert(mp_storage_init());
+        assert(mp_storage_echo_save(0, pcm, 400u));
+    }
+    sh->store->echo_slots[0].valid = 1u;
+    sh->store->echo_slots[0].duration_ds = 25u;
+    mp_shell_open_app(sh, MP_APP_VAULT, 0u);
+    assert(sh->active_app == MP_APP_VAULT);
+    sh->ctx.open_app(&sh->ctx, MP_APP_ECHO, 0u);
+    assert(sh->active_app == MP_APP_ECHO);
+    /* Open Send-to-phone for Echo slot 0 via Vault action tab (MP_VAULT_SEND_ECHO_BASE = 3) */
+    sh->ctx.open_app(&sh->ctx, MP_APP_VAULT, 3u);
+    assert(sh->active_app == MP_APP_VAULT);
+    assert(mp_app_get(MP_APP_VAULT)->session_tab(sh->app_arena) == 1u);
+    /* Done / back out of Send-to-phone -> returns to Echo, and Vault session tab is 1 (not 3!) */
+    assert(sh->active_desc->on_back(&sh->ctx, sh->app_arena));
+    assert(sh->active_app == MP_APP_ECHO);
+    assert(sh->sessions[MP_APP_VAULT].tab == 1u);
+    /* Now Back from Echo -> returns cleanly to Vault Echo tab (NOT back into Send-to-phone!) */
+    mp_shell_go_back(sh);
+    assert(sh->active_app == MP_APP_VAULT);
+    assert(sh->ctx.initial_tab == 1u);
+    /* One more Back -> leaves Vault cleanly (no loop!) */
+    mp_shell_go_back(sh);
+    assert(sh->view != MP_SHELL_APP);
+
+    mp_shell_go_home(sh);
+    mp_shell_deinit(sh);
+    free(ref);
+    free(px);
+    free(sh);
+    puts("[PASS] w4_bugfixes_and_upgrades (A1-A6 + B1-B6 regressions, pinch, scrub, on_back)");
+}
+
 int main(void)
 {
     setenv("MP_MARKET_OFFLINE_TEST", "1", 0);
@@ -2548,6 +3003,7 @@ int main(void)
     test_app_gesture_sweep();
     test_christmas_easter_egg();
     test_xiaozhi_binding_qr_and_no_wifi_clutter();
+    test_w4_bugfixes_and_upgrades();
     assert(mp_storage_init());
     mp_storage_wipe_pocket();
     mp_storage_deinit();

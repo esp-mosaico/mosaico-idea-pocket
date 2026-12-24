@@ -67,6 +67,23 @@ typedef uint32_t pl_u32_alias_t __attribute__((__may_alias__));
 #define PL_MOTE_N        12
 #define PL_DROP_N        10
 #define PL_PEBBLE_N      24
+#define PL_MIST_N        18
+#define PL_LAMP_MIN_X    104.0f
+#define PL_LAMP_MAX_X    280.0f
+
+typedef struct {
+    float x;
+    float y;
+    float r;
+    float alpha;
+} pl_mist_t;
+
+typedef struct {
+    bool active;
+    float x;
+    float y;
+    float life_s;
+} pl_dewdrop_t;
 
 typedef struct {
     float x;
@@ -103,6 +120,12 @@ typedef struct {
     float breeze_t;
     float moisture_pct;     /* 18..100 smooth display & micro-climate gauge */
     float lamp_glow;        /* 0..1 smooth overhead grow-lamp transition */
+    float lamp_x;           /* draggable grow-light horizontal rail position */
+    bool lamp_purple;       /* false=warm-white, true=full-spectrum purple */
+    bool lamp_dragging;
+    bool lamp_drag_moved;
+    int16_t last_lamp_detent;
+    float photo_lean;       /* subtle phototropism sway toward lamp_x */
     float dew_level;        /* 0.25..1.0 glistening dew intensity on leaves */
     bool grow_lamp_on;
     uint32_t water_anim_ms;
@@ -110,10 +133,15 @@ typedef struct {
     uint32_t last_pour_ms;
     uint32_t last_rustle_ms;
     uint32_t last_patter_ms;
+    uint32_t last_wipe_haptic_ms;
     uint8_t patter_left;
     bool pour_armed;
     bool dirty;
     pl_mote_t motes[PL_MOTE_N];
+    pl_mist_t mist[PL_MIST_N];
+    float mist_density;     /* 0..1 glass condensation from long-press watering */
+    pl_dewdrop_t dew;       /* periodic collectible leaf dewdrop (+5 XP on tap) */
+    uint32_t dew_spawn_ms;
 
     /* Half-res PSRAM static chamber + river-pebble cache (164x175x2 = 57.4 KiB, 0 SRAM) */
     uint16_t *bg_cache;
@@ -300,6 +328,10 @@ static void pl_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
     st->breeze_t = 0.85f; /* Pre-warmed gentle organic pose for Frame 1 */
     st->grow_lamp_on = true;
     st->lamp_glow = 1.0f;
+    st->lamp_x = PL_CH_CX;
+    st->lamp_purple = false;
+    st->photo_lean = 0.0f;
+    st->last_lamp_detent = (int16_t)(PL_CH_CX / 22.0f);
     st->dew_level = 0.55f;
     st->water_anim_ms = 0u;
     st->sun_anim_ms = 0u;
@@ -415,12 +447,41 @@ static void pl_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
     st->sway_v = mp_clampf(st->sway_v + acc * dt, -220.0f, 220.0f);
     st->sway = mp_clampf(st->sway + st->sway_v * dt, -46.0f, 46.0f);
 
-    /* Smooth grow-lamp fade & gradual dew/moisture evaporation */
+    /* Smooth grow-lamp fade, phototropism lean & gradual dew/moisture evaporation */
     float lamp_target = st->grow_lamp_on ? 1.0f : 0.0f;
     st->lamp_glow += (lamp_target - st->lamp_glow) * mp_clampf(dt * 6.5f, 0.0f, 1.0f);
+    float photo_tgt = st->grow_lamp_on
+        ? mp_clampf((st->lamp_x - PL_CH_CX) * 0.14f, -12.0f, 12.0f) : 0.0f;
+    st->photo_lean += (photo_tgt - st->photo_lean) * mp_clampf(dt * 2.2f, 0.0f, 1.0f);
     st->dew_level = mp_clampf(st->dew_level - dt * 0.014f, 0.22f, 1.0f);
     st->moisture_pct = mp_clampf(st->moisture_pct - dt * (st->grow_lamp_on ? 0.045f : 0.02f),
                                  18.0f, 100.0f);
+
+    /* Periodic collectible glistening leaf dewdrop (tap for +5 XP) */
+    if (ctx->store && (ctx->store->plant_xp > 0u || ctx->store->plant_stage > 0u)) {
+        if (st->dew.active) {
+            st->dew.life_s -= dt;
+            if (st->dew.life_s <= 0.0f) {
+                st->dew.active = false;
+                st->dew_spawn_ms = 0u;
+            }
+        } else {
+            st->dew_spawn_ms += dt_ms;
+            uint32_t interval = (st->moisture_pct >= 72.0f) ? 6500u : 9500u;
+            if (st->dew_spawn_ms >= interval) {
+                uint32_t h = pl_hash_u32(ctx->now_ms ^ (uint32_t)ctx->store->plant_xp * 31u);
+                uint8_t stage = ctx->store->plant_stage % 4u;
+                float side = (h & 1u) ? 1.0f : -1.0f;
+                float dx = side * (22.0f + (float)((h >> 2) & 31u));
+                float base_y = (stage == 0u) ? 248.0f : ((stage == 1u) ? 204.0f : 182.0f);
+                st->dew.x = mp_clampf(PL_CH_CX + dx, (float)(PL_CH_X + 54), (float)(PL_CH_X + PL_CH_W - 54));
+                st->dew.y = base_y + (float)((h >> 8) & 31u) - 14.0f;
+                st->dew.life_s = 14.0f;
+                st->dew.active = true;
+                st->dew_spawn_ms = 0u;
+            }
+        }
+    }
 
     /* Drift warm atmospheric motes lazily upward inside light cone */
     for (int i = 0; i < PL_MOTE_N; ++i) {
@@ -461,6 +522,76 @@ static void pl_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
             st->last_pour_ms = ctx->now_ms;
             (void)feed_xp(ctx, st, 8u, false);
         }
+    }
+}
+
+static void pl_spawn_mist(mp_ctx_t *ctx, plant_state_t *st)
+{
+    uint32_t seed = (ctx ? ctx->now_ms : 1u) ^ 0x5A17C3u;
+    for (int i = 0; i < PL_MIST_N; ++i) {
+        uint32_t h1 = pl_hash_u32(seed + (uint32_t)i * 89u);
+        uint32_t h2 = pl_hash_u32(seed + (uint32_t)i * 197u + 7u);
+        st->mist[i].x = (float)(PL_CH_X + 24) + (float)(h1 & 255u) * ((float)(PL_CH_W - 48) / 255.0f);
+        st->mist[i].y = (float)(PL_CH_Y + 46) + (float)(h2 & 255u) * ((float)(PL_CH_H - 120) / 255.0f);
+        st->mist[i].r = 4.2f + (float)((h1 >> 8) & 7u) * 0.65f;
+        st->mist[i].alpha = 0.62f + (float)((h2 >> 8) & 7u) * 0.05f;
+    }
+    st->mist_density = 0.85f;
+}
+
+static bool pl_wipe_mist_at(mp_ctx_t *ctx, plant_state_t *st, float wx, float wy, float wipe_r)
+{
+    if (st->mist_density <= 0.005f) return false;
+    bool wiped_any = false;
+    int prev_active = 0;
+    int rem_active = 0;
+    float sum_a = 0.0f;
+    float r2_lim = wipe_r * wipe_r;
+
+    for (int i = 0; i < PL_MIST_N; ++i) {
+        if (st->mist[i].alpha <= 0.04f) continue;
+        prev_active++;
+        float dx = st->mist[i].x - wx;
+        float dy = st->mist[i].y - wy;
+        if (dx * dx + dy * dy <= r2_lim) {
+            st->mist[i].alpha = 0.0f;
+            wiped_any = true;
+        } else {
+            rem_active++;
+            sum_a += st->mist[i].alpha;
+        }
+    }
+    st->mist_density = (rem_active > 0) ? mp_clampf(sum_a / (float)PL_MIST_N * 1.15f, 0.0f, 1.0f) : 0.0f;
+    if (wiped_any && ctx) {
+        if (ctx->haptic && (ctx->now_ms - st->last_wipe_haptic_ms >= 90u)) {
+            st->last_wipe_haptic_ms = ctx->now_ms;
+            ctx->haptic(ctx, MP_HAPTIC_SOFT);
+        }
+        if (prev_active > 0 && rem_active == 0) {
+            if (ctx->audio) mp_audio_sfx(ctx->audio, MP_SFX_TAP);
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+            if (ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Glass wiped clean!" : "玻璃水雾已擦净");
+        }
+    }
+    return wiped_any;
+}
+
+static void pl_toggle_spectrum(mp_ctx_t *ctx, plant_state_t *st)
+{
+    if (!ctx || !st) return;
+    if (!st->grow_lamp_on) {
+        st->grow_lamp_on = true;
+        st->sun_anim_ms = 600u;
+    } else {
+        st->lamp_purple = !st->lamp_purple;
+        st->sun_anim_ms = 550u;
+    }
+    if (ctx->audio) mp_audio_sfx(ctx->audio, MP_SFX_SWITCH);
+    if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+    if (ctx->toast) {
+        ctx->toast(ctx, st->lamp_purple
+                            ? (ctx->lang_en ? "Full-Spectrum Grow LED" : "全光谱补光模式")
+                            : (ctx->lang_en ? "Warm-White Grow LED" : "暖白光补光模式"));
     }
 }
 
@@ -507,8 +638,33 @@ static void pl_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         }
         return;
     }
-    if (ev->type == MP_INP_UP || ev->type == MP_INP_DOWN || ev->type == MP_INP_IMU_SHAKE)
+    if (ev->type == MP_INP_UP || ev->type == MP_INP_CANCEL || ev->type == MP_INP_IMU_SHAKE) {
         st->brushing = false;
+        st->lamp_dragging = false;
+        if (ev->type == MP_INP_CANCEL) st->lamp_drag_moved = false;
+    }
+    if (ev->type == MP_INP_DOWN) {
+        st->brushing = false;
+        st->lamp_dragging = false;
+        st->lamp_drag_moved = false;
+        if (mp_ui_hit_rect(ev->x, ev->y, PL_CH_X + 12, PL_CH_Y, PL_CH_W - 24, 34)) {
+            st->lamp_dragging = true;
+            return;
+        }
+    }
+    if (ev->type == MP_INP_LONG_PRESS) {
+        bool on_water = (ev->y >= PL_BAR_Y - 10 && ev->x < PL_BAR_MID_X);
+        bool in_chamber = mp_ui_hit_rect(ev->x, ev->y, PL_CH_X, PL_CH_Y + 34, PL_CH_W, PL_CH_H - 40);
+        if (on_water || in_chamber) {
+            (void)feed_xp(ctx, st, 12u, false);
+            pl_spawn_mist(ctx, st);
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_DOUBLE);
+            if (ctx->toast) {
+                ctx->toast(ctx, ctx->lang_en ? "Misted · Swipe glass" : "雾化 · 滑动擦雾");
+            }
+            return;
+        }
+    }
     if (ev->type == MP_INP_IMU_SHAKE) {
         st->sway_v = mp_clampf(st->sway_v + ((st->sway >= 0.0f) ? -90.0f : 90.0f), -180.0f, 180.0f);
         if (ctx->audio) mp_audio_sfx(ctx->audio, MP_SFX_TAP);
@@ -516,6 +672,16 @@ static void pl_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         return;
     }
     if (ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT) {
+        if (st->lamp_drag_moved) {
+            st->lamp_drag_moved = false;
+            return;
+        }
+        if (st->mist_density > 0.02f) {
+            for (int step = 0; step < 5; ++step) {
+                float sx = (float)(PL_CH_X + 40 + step * 62);
+                (void)pl_wipe_mist_at(ctx, st, sx, (float)ev->y, 56.0f);
+            }
+        }
         st->sway_v = mp_clampf(st->sway_v + (float)ev->dx * 0.45f, -180.0f, 180.0f);
         if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_SOFT);
         return;
@@ -524,8 +690,20 @@ static void pl_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         (void)feed_xp(ctx, st, 10u, false);
         return;
     }
+    if (ev->type == MP_INP_MOVE && st->lamp_dragging) {
+        st->lamp_drag_moved = true;
+        st->lamp_x = mp_clampf((float)ev->x, PL_LAMP_MIN_X, PL_LAMP_MAX_X);
+        if (!st->grow_lamp_on) st->grow_lamp_on = true;
+        int16_t det = (int16_t)(st->lamp_x / 22.0f + 0.5f);
+        if (det != st->last_lamp_detent) {
+            st->last_lamp_detent = det;
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_SOFT);
+        }
+        return;
+    }
     if (ev->type == MP_INP_MOVE &&
         mp_ui_hit_rect(ev->x, ev->y, PL_CH_X, PL_CH_Y + 24, PL_CH_W, PL_CH_H - 40)) {
+        (void)pl_wipe_mist_at(ctx, st, (float)ev->x, (float)ev->y, 38.0f);
         if (!st->brushing) st->drag_target = st->sway;
         st->brushing = true;
         st->brush_ms = ctx->now_ms;
@@ -538,6 +716,10 @@ static void pl_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         return;
     }
     if (ev->type != MP_INP_TAP && ev->type != MP_INP_DOUBLE_TAP) return;
+    if (st->lamp_drag_moved) {
+        st->lamp_drag_moved = false;
+        return;
+    }
 
     if (mp_ui_hit_back(ev->x, ev->y)) {
         if (ctx->go_home) ctx->go_home(ctx);
@@ -585,10 +767,25 @@ static void pl_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         return;
     }
 
-    /* Tapping top copper grow-bar inside chamber also toggles grow-lamp */
-    if (mp_ui_hit_rect(ev->x, ev->y, PL_CH_X + 70, PL_CH_Y, PL_CH_W - 140, 34)) {
-        pl_toggle_lamp(ctx, st);
+    /* Tapping top copper grow-bar switches warm-white <-> full-spectrum purple */
+    if (mp_ui_hit_rect(ev->x, ev->y, PL_CH_X + 12, PL_CH_Y, PL_CH_W - 24, 38)) {
+        pl_toggle_spectrum(ctx, st);
         return;
+    }
+
+    /* Tapping glistening leaf dewdrop collects +5 bonus XP */
+    if (st->dew.active) {
+        float ddx = (float)ev->x - st->dew.x;
+        float ddy = (float)ev->y - st->dew.y;
+        if (ddx * ddx + ddy * ddy <= 30.0f * 30.0f) {
+            st->dew.active = false;
+            st->dew_spawn_ms = 0u;
+            bool leveled = feed_xp(ctx, st, 5u, false);
+            if (ctx->toast && !leveled) {
+                ctx->toast(ctx, ctx->lang_en ? "Dewdrop +5 XP!" : "采集露珠 +5 XP!");
+            }
+            return;
+        }
     }
 
     /* Tapping plant foliage gently strokes/rustles leaves */
@@ -646,7 +843,8 @@ static bool pl_mcp_cmd(mp_ctx_t *ctx, void *state, const char *action,
 
 /* ── Glass Chamber, Stratified Soil & Botanical Rendering ────────────────── */
 static uint32_t pl_chamber_cache_key(const plant_state_t *st, uint8_t stage,
-                                     float *out_lamp_pwr, float *out_wet_darken)
+                                     float *out_lamp_pwr, float *out_wet_darken,
+                                     float *out_lamp_x, bool *out_purple)
 {
     float lamp_pwr = st->lamp_glow;
     if (st->sun_anim_ms > 0u) {
@@ -657,16 +855,25 @@ static uint32_t pl_chamber_cache_key(const plant_state_t *st, uint8_t stage,
                            : (0.94f - (st->moisture_pct - 50.0f) * 0.0018f);
     wet_darken = mp_clampf(wet_darken, 0.76f, 1.0f);
 
+    float lx_clamped = mp_clampf(st->lamp_x, PL_LAMP_MIN_X, PL_LAMP_MAX_X);
+    uint32_t lx_q = (uint32_t)(((lx_clamped - PL_LAMP_MIN_X) / (PL_LAMP_MAX_X - PL_LAMP_MIN_X)) * 28.0f + 0.5f);
+    if (lx_q > 28u) lx_q = 28u;
+    float q_lx = PL_LAMP_MIN_X + ((float)lx_q / 28.0f) * (PL_LAMP_MAX_X - PL_LAMP_MIN_X);
+
     /* Quantize lamp_glow to 16 levels (0..22 with sun pulse) & moisture/wet to 16 levels */
     uint32_t lamp_q = (uint32_t)(lamp_pwr * 16.0f + 0.5f);
     uint32_t wet_q  = (uint32_t)((wet_darken - 0.75f) * 64.0f + 0.5f);
     if (out_lamp_pwr) *out_lamp_pwr = (float)lamp_q * (1.0f / 16.0f);
     if (out_wet_darken) *out_wet_darken = mp_clampf(0.75f + (float)wet_q * (1.0f / 64.0f), 0.76f, 1.0f);
-    return (lamp_q & 0xFFu) | ((wet_q & 0xFFu) << 8) | (((uint32_t)stage & 0x0Fu) << 16) | 0x01000000u;
+    if (out_lamp_x) *out_lamp_x = q_lx;
+    if (out_purple) *out_purple = st->lamp_purple;
+    return (lamp_q & 0x3Fu) | ((wet_q & 0x3Fu) << 6) | (((uint32_t)stage & 0x07u) << 12) |
+           ((lx_q & 0x1Fu) << 15) | ((st->lamp_purple ? 1u : 0u) << 20) | 0x01000000u;
 }
 
-/* Bake static glass gradient + volumetric light cone + soil strata + 24 river pebbles into 164x175 PSRAM */
-static void pl_bake_chamber_cache(uint16_t *cache, float lamp_pwr, float wet_darken)
+/* Bake static glass gradient + angled volumetric light cone + soil strata + 24 river pebbles */
+static void pl_bake_chamber_cache(uint16_t *cache, float lamp_pwr, float wet_darken,
+                                  float lamp_x, bool lamp_purple)
 {
     const float cx = (float)PL_CH_X + (float)PL_CH_W * 0.5f;
     const float cy = (float)PL_CH_Y + (float)PL_CH_H * 0.5f;
@@ -724,13 +931,20 @@ static void pl_bake_chamber_cache(uint16_t *cache, float lamp_pwr, float wet_dar
                 b_f *= vig;
 
                 if (lamp_pwr > 0.01f && lamp_dy > 0.0f) {
-                    float nx = fabsf(fx - PL_CH_CX) * inv_cone_w;
+                    float beam_cx = lamp_x + (PL_CH_CX - lamp_x) * mp_clampf(lamp_dy * (1.0f / 320.0f), 0.0f, 1.0f) * 0.48f;
+                    float nx = fabsf(fx - beam_cx) * inv_cone_w;
                     if (nx < 1.35f) {
                         float radial = 1.0f - nx * (1.0f / 1.35f);
                         float beam = radial * radial * cone_atten * lamp_pwr;
-                        r_f += beam * 54.0f;
-                        g_f += beam * 46.0f;
-                        b_f += beam * 22.0f;
+                        if (lamp_purple) {
+                            r_f += beam * 58.0f;
+                            g_f += beam * 18.0f;
+                            b_f += beam * 66.0f;
+                        } else {
+                            r_f += beam * 54.0f;
+                            g_f += beam * 46.0f;
+                            b_f += beam * 22.0f;
+                        }
                     }
                 }
                 pix = mp_rgb565_rgb(
@@ -831,8 +1045,9 @@ static void draw_terrarium_chamber_fallback(mp_canvas_t *fb, const plant_state_t
     const float hy = (float)PL_CH_H * 0.5f;
     const float rf = (float)PL_CH_R;
 
-    float lamp_pwr = 0.0f, wet_darken = 1.0f;
-    (void)pl_chamber_cache_key(st, 0u, &lamp_pwr, &wet_darken);
+    float lamp_pwr = 0.0f, wet_darken = 1.0f, lamp_x = PL_CH_CX;
+    bool lamp_purple = false;
+    (void)pl_chamber_cache_key(st, 0u, &lamp_pwr, &wet_darken, &lamp_x, &lamp_purple);
 
     float surf_y[PL_CH_W];
     float peb_y[PL_CH_W];
@@ -871,11 +1086,16 @@ static void draw_terrarium_chamber_fallback(mp_canvas_t *fb, const plant_state_t
                 float vig = 1.0f - 0.24f * ex * ex;
                 r_f *= vig; g_f *= vig; b_f *= vig;
                 if (lamp_pwr > 0.01f && lamp_dy > 0.0f) {
-                    float nx = fabsf(fx - PL_CH_CX) * inv_cone_w;
+                    float beam_cx = lamp_x + (PL_CH_CX - lamp_x) * mp_clampf(lamp_dy * (1.0f / 320.0f), 0.0f, 1.0f) * 0.48f;
+                    float nx = fabsf(fx - beam_cx) * inv_cone_w;
                     if (nx < 1.35f) {
                         float radial = 1.0f - nx * (1.0f / 1.35f);
                         float beam = radial * radial * cone_atten * lamp_pwr;
-                        r_f += beam * 54.0f; g_f += beam * 46.0f; b_f += beam * 22.0f;
+                        if (lamp_purple) {
+                            r_f += beam * 58.0f; g_f += beam * 18.0f; b_f += beam * 66.0f;
+                        } else {
+                            r_f += beam * 54.0f; g_f += beam * 46.0f; b_f += beam * 22.0f;
+                        }
                     }
                 }
                 pix = mp_rgb565_rgb((uint8_t)mp_clampi((int)r_f, 0, 255),
@@ -929,10 +1149,11 @@ static bool draw_terrarium_chamber_interior(mp_canvas_t *fb, plant_state_t *st, 
         return false;
     }
 
-    float lamp_pwr = 0.0f, wet_darken = 1.0f;
-    uint32_t key = pl_chamber_cache_key(st, stage, &lamp_pwr, &wet_darken);
+    float lamp_pwr = 0.0f, wet_darken = 1.0f, lamp_x = PL_CH_CX;
+    bool lamp_purple = false;
+    uint32_t key = pl_chamber_cache_key(st, stage, &lamp_pwr, &wet_darken, &lamp_x, &lamp_purple);
     if (st->bg_cache_key != key) {
-        pl_bake_chamber_cache(st->bg_cache, lamp_pwr, wet_darken);
+        pl_bake_chamber_cache(st->bg_cache, lamp_pwr, wet_darken, lamp_x, lamp_purple);
         st->bg_cache_key = key;
     }
 
@@ -1058,21 +1279,27 @@ static void draw_river_pebbles_and_moss(mp_canvas_t *fb, const plant_state_t *st
 
 static void draw_copper_grow_bar(mp_canvas_t *fb, const plant_state_t *st)
 {
-    /* Sleek anodized copper LED grow-bar mounted inside top of glass chamber */
-    const int bx = 114;
-    const int by = 64;
-    const int bw = 156;
+    /* Full-width brushed guide rail + sliding anodized copper LED grow-bar */
+    const int rail_x0 = PL_CH_X + 26;
+    const int rail_w = PL_CH_W - 52;
+    const int bw = 116;
     const int bh = 9;
+    const int by = 64;
+    const int bx = mp_clampi((int)(st->lamp_x + 0.5f) - bw / 2,
+                             PL_CH_X + 18, PL_CH_X + PL_CH_W - 18 - bw);
 
-    /* Mounting stanchions */
+    mp_gfx_fill_round_rect(fb, rail_x0, PL_CH_Y + 4, rail_w, 3, 1, mp_rgb565(0x3B2B22u));
+
+    /* Mounting carriage stanchions */
     uint16_t stanchion = mp_rgb565(0x5E3824u);
-    mp_gfx_fill_rect(fb, bx + 22, PL_CH_Y + 2, 3, by - (PL_CH_Y + 2), stanchion);
-    mp_gfx_fill_rect(fb, bx + bw - 25, PL_CH_Y + 2, 3, by - (PL_CH_Y + 2), stanchion);
+    mp_gfx_fill_rect(fb, bx + 16, PL_CH_Y + 5, 3, by - (PL_CH_Y + 5), stanchion);
+    mp_gfx_fill_rect(fb, bx + bw - 19, PL_CH_Y + 5, 3, by - (PL_CH_Y + 5), stanchion);
 
     /* Soft overhead LED bloom when grow-lamp is ON */
     if (st->lamp_glow > 0.04f) {
-        uint8_t halo_a = (uint8_t)(st->lamp_glow * 56.0f);
-        mp_gfx_fill_round_rect_a(fb, bx + 2, by + 5, bw - 4, 14, 7, mp_rgb565(0xF5B959u), halo_a);
+        uint8_t halo_a = (uint8_t)(st->lamp_glow * 58.0f);
+        uint16_t halo_c = st->lamp_purple ? mp_rgb565(0xD946EFu) : mp_rgb565(0xF5B959u);
+        mp_gfx_fill_round_rect_a(fb, bx + 2, by + 5, bw - 4, 14, 7, halo_c, halo_a);
     }
 
     /* Brushed copper housing + top metallic specular bevel */
@@ -1081,7 +1308,8 @@ static void draw_copper_grow_bar(mp_canvas_t *fb, const plant_state_t *st)
     mp_gfx_hline(fb, bx + 10, by + 1, bw - 20, mp_rgb565(0xF0BA92u), 165u);
 
     /* Recessed diffuser LED bar underneath */
-    uint16_t led_col = mp_lerp_rgb(0x2F2620u, 0xFFF4D4u, (uint8_t)(st->lamp_glow * 255.0f));
+    uint32_t led_hi = st->lamp_purple ? 0xF5A8FFu : 0xFFF4D4u;
+    uint16_t led_col = mp_lerp_rgb(0x2F2620u, led_hi, (uint8_t)(st->lamp_glow * 255.0f));
     mp_gfx_fill_round_rect(fb, bx + 10, by + bh - 2, bw - 20, 3, 1, led_col);
 }
 
@@ -1205,10 +1433,10 @@ static void pl_bud(mp_canvas_t *fb, float bx, float by, float scale)
 
 static void draw_botanical_plant(mp_canvas_t *fb, const plant_state_t *st, uint8_t stage, int kind)
 {
-    /* Combine gentle living breeze + damped spring sway + IMU tilt lean */
+    /* Combine gentle living breeze + damped spring sway + IMU tilt + phototropism lean */
     float breeze = mp_sinf(st->breeze_t * 1.15f) * 3.6f +
                    mp_sinf(st->breeze_t * 2.45f + 1.1f) * 1.2f;
-    float sway = mp_clampf(st->sway + st->imu_lean + breeze, -44.0f, 44.0f);
+    float sway = mp_clampf(st->sway + st->imu_lean + st->photo_lean + breeze, -44.0f, 44.0f);
     float sway_ang = sway * 0.011f;
 
     float root_x = PL_CH_CX;
@@ -1317,15 +1545,48 @@ static void draw_chamber_atmosphere(mp_canvas_t *fb, const plant_state_t *st)
     mp_rect_t saved = fb->clip;
     mp_canvas_set_clip(fb, PL_CH_X + 4, PL_CH_Y + 14, PL_CH_W - 8, PL_CH_H - 20);
 
-    /* 1. Floating warm light motes when grow-lamp is active */
+    /* 1. Floating warm/full-spectrum light motes when grow-lamp is active */
     if (st->lamp_glow > 0.08f) {
+        uint16_t mote_halo = st->lamp_purple ? mp_rgb565(0xD946EFu) : mp_rgb565(0xF5B959u);
+        uint16_t mote_core = st->lamp_purple ? mp_rgb565(0xF5D0FEu) : mp_rgb565(0xFFF3C4u);
         for (int i = 0; i < PL_MOTE_N; ++i) {
             const pl_mote_t *m = &st->motes[i];
             float pulse = 0.55f + 0.45f * mp_sinf(st->breeze_t * 1.9f + m->phase);
             uint8_t a_halo = (uint8_t)(pulse * st->lamp_glow * 52.0f);
             uint8_t a_core = (uint8_t)(pulse * st->lamp_glow * 195.0f);
-            mp_gfx_fill_circle(fb, m->x, m->y, m->size * 2.4f, mp_rgb565(0xF5B959u), a_halo);
-            mp_gfx_fill_circle(fb, m->x, m->y, m->size, mp_rgb565(0xFFF3C4u), a_core);
+            mp_gfx_fill_circle(fb, m->x, m->y, m->size * 2.4f, mote_halo, a_halo);
+            mp_gfx_fill_circle(fb, m->x, m->y, m->size, mote_core, a_core);
+        }
+    }
+
+    /* 1b. Interactive collectible glistening leaf dewdrop (+5 XP on tap) */
+    if (st->dew.active) {
+        float pulse = 0.5f + 0.5f * mp_sinf(st->breeze_t * 4.5f);
+        float dx = st->dew.x;
+        float dy = st->dew.y;
+        mp_gfx_stroke_circle(fb, dx, dy, 8.0f + pulse * 4.0f, 1.3f,
+                             mp_rgb565(0x67E8F9u), (uint8_t)(70.0f + pulse * 100.0f));
+        mp_gfx_fill_circle(fb, dx, dy + 1.2f, 5.4f, mp_rgb565(0x0B3824u), 115u);
+        mp_gfx_fill_circle(fb, dx, dy, 5.2f, mp_rgb565(0x7DD3FCu), 235u);
+        mp_gfx_fill_circle(fb, dx - 1.5f, dy - 1.6f, 2.0f, MP_C_WHITE, 255u);
+    }
+
+    /* 1c. Glass condensation mist veil & wipeable droplets from long-press watering */
+    if (st->mist_density > 0.01f) {
+        uint8_t fog_a = (uint8_t)(st->mist_density * 28.0f);
+        if (fog_a >= 2u) {
+            mp_gfx_fill_round_rect_a(fb, PL_CH_X + 6, PL_CH_Y + 18, PL_CH_W - 12, PL_CH_H - 36,
+                                     22, mp_rgb565(0xB8E8E4u), fog_a);
+        }
+        for (int i = 0; i < PL_MIST_N; ++i) {
+            const pl_mist_t *md = &st->mist[i];
+            if (md->alpha <= 0.04f) continue;
+            uint8_t ma = (uint8_t)(md->alpha * 175.0f);
+            mp_gfx_fill_circle(fb, md->x, md->y + 1.0f, md->r, mp_rgb565(0x132E2Bu), (uint8_t)(ma / 2u));
+            mp_gfx_fill_circle(fb, md->x, md->y, md->r, mp_rgb565(0xCCFBF1u), ma);
+            mp_gfx_stroke_circle(fb, md->x, md->y, md->r, 1.0f, MP_C_WHITE, (uint8_t)(ma / 2u));
+            mp_gfx_fill_circle(fb, md->x - md->r * 0.30f, md->y - md->r * 0.30f,
+                               md->r * 0.28f, MP_C_WHITE, ma);
         }
     }
 
@@ -1442,8 +1703,11 @@ static void draw_telemetry_rail(mp_canvas_t *fb, const mp_ctx_t *ctx, const plan
         snprintf(l_buf, sizeof(l_buf), "%u", (unsigned)lux);
     }
     mp_font_draw(fb, MP_FONT_BODY, PL_RAIL_X + 16, 175, l_buf,
-                 st->grow_lamp_on ? mp_rgb565(0xFDE68Au) : mp_rgb565(0x9CA3AFu), 255u);
-    mp_font_draw(fb, MP_FONT_SM, PL_RAIL_X + 16, 203, "LUX", mp_rgb565(0x5E6864u), 255u);
+                 st->grow_lamp_on ? (st->lamp_purple ? mp_rgb565(0xE879F9u) : mp_rgb565(0xFDE68Au))
+                                  : mp_rgb565(0x9CA3AFu), 255u);
+    mp_font_draw(fb, MP_FONT_SM, PL_RAIL_X + 16, 203,
+                 (st->grow_lamp_on && st->lamp_purple) ? (en ? "FULL" : "全光谱") : "LUX",
+                 (st->grow_lamp_on && st->lamp_purple) ? mp_rgb565(0xD946EFu) : mp_rgb565(0x5E6864u), 255u);
     mp_gfx_hline(fb, PL_RAIL_X, 232, PL_RAIL_W, col_div, 255u);
 
     /* 3. 成长 (LV + XP progress vertical hairline gauge) */
@@ -1599,6 +1863,18 @@ static void pl_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
     draw_bottom_triggers(fb, st, en);
 }
 
+static bool pl_back(mp_ctx_t *ctx, void *state)
+{
+    plant_state_t *st = (plant_state_t *)state;
+    if (!st) return false;
+    if (st->album) {
+        st->album = false;
+        if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        return true;
+    }
+    return false;
+}
+
 const mp_app_desc_t mp_app_plant = {
     .id = MP_APP_PLANT,
     .slug = "plant",
@@ -1614,5 +1890,6 @@ const mp_app_desc_t mp_app_plant = {
     .on_input = pl_input,
     .on_tick = pl_tick,
     .on_render = pl_render,
+    .on_back = pl_back,
     .on_mcp_cmd = pl_mcp_cmd,
 };

@@ -7,7 +7,7 @@
 
 > **Source Release & Dependency Notice**: Full ESP32-S31 firmware builds require **Mosaico IDEA SDK** (`mosaico-idea-sdk`, `>=0.9.0`, ABI v3). Ready-to-install prebuilt `.irisfw` packages are available on [GitHub Releases](https://github.com/esp-mosaico/mosaico-idea-pocket/releases) and the [Mosaico Ideas listing](https://mosaico.ai/zh-hans/software/ee65EH9et3mk). While this repository's source code is Apache-2.0, linked firmware binaries also include external components licensed under the **Espressif Modified MIT / ESPRESSIF MIT** licenses (restricted to Espressif Systems products) and **FreeType (FTL / GPLv2)**—see [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) and [`NOTICE`](./NOTICE).
 
-Mosaico Pocket v1.2.1 is an all-in-one pocket instrument, desktop companion, and micro-application suite for the ESP32-S31 Mosaico device (`480x480` AMOLED touchscreen), built on **Mosaico IDEA SDK** (`ABI v3`, scaffold revision 5).
+Mosaico Pocket v1.3.0 is an all-in-one pocket instrument, desktop companion, and micro-application suite for the ESP32-S31 Mosaico device (`480x480` AMOLED touchscreen), built on **Mosaico IDEA SDK** (`ABI v3`, scaffold revision 5).
 
 It delivers **43 micro-applications** (**36 built-in + 7 auto-discovered component apps**: 3D Cube, 3D Sports Cars / Orbit, Badge, City Radio, Undercover, Speed Test, and NetEase Cloud Music) arranged across **7 curated desktop pages** plus a customizable **3-slot Home Dock** (XiaoZhi AI, Camera Vision, and System Settings by default), unified with a 64 KiB PSRAM active-app state arena, elapsed-time background services and streaming audio, a 25 Hz microphone DSP pipeline, seven XiaoZhi MCP tools, bilingual English / Simplified Chinese rendering, and a full host simulator + 20-suite ASan/UBSan test suite.
 
@@ -47,7 +47,7 @@ Swipe down from the top and tap the bell to open notifications. The most recent 
 | # | App | Slug | Description |
 | --- | --- | --- | --- |
 | 4 | Clock | `clock` | Multi-skin watch face, alarms, stopwatch, countdown timer, and world clock |
-| 5 | Weather Earth | `weather` | Interactive 3D textured globe with live Open-Meteo weather, air quality, 12-hour forecast, IP-located local city, UTC solar terminator, and cloud-cover-scaled procedural wisps |
+| 5 | Weather Earth | `weather` | Interactive 3D textured globe with continuous 1.0x-3.5x pinch/rail zoom, tap-anywhere Open-Meteo live weather & expandable 12-hour forecast, air quality, IP-located local city, UTC solar terminator, and cloud-cover-scaled procedural wisps |
 | 6 | Calendar | `calendar` | Gregorian and lunar calendar (1901-2099), 24 solar terms, and event countdowns |
 | 7 | Photo Vault | `vault` | SPI NAND gallery with [two-way QR transfer in the browser](./tools/pocket_link/README.md), private hotspot and BLE 5.0 |
 | 8 | Echo | `echo` | Voice memo recorder with pitch-shifted playback |
@@ -70,7 +70,7 @@ Swipe down from the top and tap the bell to open notifications. The most recent 
 | --- | --- | --- | --- |
 | 16 | Calculator | `calc` | Standard, scientific, bill-splitting, and radix-conversion calculator |
 | 17 | Signal Radar | `signal` | Real Wi-Fi AP scan radar (SSID, BSSID, RSSI, 2.4 GHz channel, security) with RSSI-estimated distance and hashed bearing (single antenna has no AoA; BLE scan unavailable) |
-| 18 | Level & Compass | `level` | Dual-axis BMI270 bubble inclinometer and magnetic heading compass |
+| 18 | Level & Mag | `level` | Dual-axis BMI270 bubble inclinometer with REF HOLD, full 6-axis dual-BMM150 magnetic flux probe (L/R 6-axis matrix & dual oscilloscope, Geiger clicker), and 6-slot NVS-persisted Mag ID object recognizer |
 | 19 | Environment Meters | `meters` | Real-time dB(A) sound level meter and ambient lux gauge |
 | 20 | Decision Wheel | `lucky` | Spin wheel, coin flip, random number picker (including dice presets), and finger/person picker |
 | 21 | Daily Fortune | `fortune` | Matte Vermilion 5-mode fortune suite backed by `product_assets`: 100 Guan Di lots, 78-card 1909 RWS Tarot, 3-card Astrology, Book of Answers, and JiaoBei (for casual entertainment and cultural novelty only; not predictive or real-world advice) |

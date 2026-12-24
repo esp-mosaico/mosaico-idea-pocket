@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mp_transfer_media.h"
 #include "mp_assets.h"
+#include "mp_hw_bridge.h"
 #include "mp_storage_nand.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
 #endif
 
-static atomic_bool s_echo_change;
+static _Atomic uint8_t s_echo_import_mask;
+
+uint8_t mp_media_take_echo_import_mask(void)
+{
+    return atomic_exchange_explicit(&s_echo_import_mask, 0u, memory_order_acq_rel);
+}
 
 bool mp_media_take_echo_change(void)
 {
-    return atomic_exchange(&s_echo_change, false);
+    return mp_media_take_echo_import_mask() != 0u;
 }
 
 static void *media_alloc(size_t n)
@@ -56,29 +61,63 @@ size_t mp_media_offer_json(const char *file, char *buf, size_t cap)
 static mp_import_result_t save_photo(const uint16_t *frame, char name[32])
 {
     if (mp_storage_photo_count() >= MP_STORAGE_MAX_PHOTOS) return MP_IMPORT_FULL;
-    return mp_storage_photo_import(frame, MP_MEDIA_WIDTH, MP_MEDIA_HEIGHT, (uint32_t)time(NULL), name, 32)
+    return mp_storage_photo_import(frame, MP_MEDIA_WIDTH, MP_MEDIA_HEIGHT, mp_hw_current_epoch_s(), name, 32)
         ? MP_IMPORT_OK : MP_IMPORT_STORAGE;
 }
 
 /* Check the baseline frame dimensions before handing untrusted input to ROM.
- * Skip length-delimited tables and metadata, never scan the entropy stream. */
+ * Skip length-delimited tables and metadata, allow 0xFF fill bytes, grayscale
+ * or YCbCr (1 or 3 components), and tolerate trailing bytes after EOI. */
 static bool shortcut_jpeg(const uint8_t *p, size_t n)
 {
-    if (p[0] != 0xff || p[1] != 0xd8 || p[n-2] != 0xff || p[n-1] != 0xd9) return false;
+    if (!p || n < 4u || p[0] != 0xffu || p[1] != 0xd8u) return false;
     bool frame = false;
-    for (size_t i = 2; i + 4 <= n - 2;) {
-        if (p[i++] != 0xff) return false;
+    uint8_t ncomp = 0u;
+    for (size_t i = 2u; i < n;) {
+        if (p[i] != 0xffu) return false;
+        while (i < n && p[i] == 0xffu) ++i;
+        if (i >= n) return false;
         uint8_t marker = p[i++];
-        size_t len = ((size_t)p[i] << 8) | p[i+1];
-        if (len < 2 || len > n - 2 - i) return false;
-        if (marker == 0xda) return frame && len == 12 && p[i+2] == 3 && i + len < n - 2;
+        if (marker == 0x00u || marker == 0xd8u || marker == 0xd9u) return false;
+        if (marker == 0x01u || (marker >= 0xd0u && marker <= 0xd7u)) continue;
+        if (i + 2u > n) return false;
+        size_t len = ((size_t)p[i] << 8) | p[i + 1u];
+        if (len < 2u || len > n - i) return false;
+        if (marker == 0xda) {
+            if (!frame || len != (size_t)(6u + 2u * ncomp) || p[i + 2u] != ncomp) return false;
+            size_t scan = i + len;
+            if (scan + 2u > n) return false;
+            bool saw_entropy = false;
+            for (size_t k = scan; k < n;) {
+                if (p[k] != 0xffu) {
+                    saw_entropy = true;
+                    ++k;
+                    continue;
+                }
+                while (k < n && p[k] == 0xffu) ++k;
+                if (k >= n) return false;
+                uint8_t m = p[k++];
+                if (m == 0x00u || (m >= 0xd0u && m <= 0xd7u)) {
+                    saw_entropy = true;
+                    continue;
+                }
+                return (m == 0xd9u) && saw_entropy;
+            }
+            return false;
+        }
         if (marker == 0xc0) {
-            if (frame || len != 17 || p[i+2] != 8 || p[i+7] != 3) return false;
-            int h = (p[i+3] << 8) | p[i+4], w = (p[i+5] << 8) | p[i+6];
+            if (frame || len < 11u) return false;
+            uint8_t c = p[i + 7u];
+            if ((c != 1u && c != 3u) || len != (size_t)(8u + 3u * c) || p[i + 2u] != 8u) {
+                return false;
+            }
+            int h = (p[i + 3u] << 8) | p[i + 4u];
+            int w = (p[i + 5u] << 8) | p[i + 6u];
             if (!w || !h || w > MP_MEDIA_WIDTH || h > MP_MEDIA_WIDTH) return false;
+            ncomp = c;
             frame = true;
-        } else if (marker != 0xc4 && marker != 0xdb && marker != 0xdd &&
-                   marker != 0xfe && (marker < 0xe0 || marker > 0xef)) {
+        } else if (marker != 0xc4u && marker != 0xdbu && marker != 0xddu &&
+                   marker != 0xfeu && (marker < 0xe0u || marker > 0xefu)) {
             return false;
         }
         i += len;
@@ -167,6 +206,6 @@ mp_import_result_t mp_media_import(bool photo, size_t n, void *ctx,
     bool saved = mp_storage_echo_import(slot, data, n / 2);
     free(data);
     if (!saved) return MP_IMPORT_STORAGE;
-    atomic_store(&s_echo_change, true);
+    atomic_fetch_or_explicit(&s_echo_import_mask, (uint8_t)(1u << slot), memory_order_release);
     return MP_IMPORT_OK;
 }

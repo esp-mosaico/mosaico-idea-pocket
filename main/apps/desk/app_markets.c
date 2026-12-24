@@ -83,6 +83,12 @@ typedef struct {
     uint8_t detail_sym;         /* 0..MP_MKT_SYMBOL_COUNT-1 */
     bool cn_red_up;             /* true: CN red-up (default), false: US green-up */
     bool prev_wifi_online;
+    bool daily_mode;            /* false: 分时 (1D), true: 30日K (30D) */
+    bool scrubbing;             /* true while touch crosshair is active on chart */
+    bool scrub_moved;           /* suppresses trailing swipe/tap after scrubbing */
+    int8_t scrub_idx;           /* 0..count-1 snapped curve index, -1=none */
+    int16_t scrub_sx;
+    int16_t scrub_sy;
     uint32_t anim_ms;
     uint32_t last_quote_ms;
     uint32_t last_curve_ms;
@@ -312,17 +318,80 @@ static bool mkt_wifi_online_hint(const mp_ctx_t *ctx)
     return ctx->sensors->wifi_online;
 }
 
+static const mp_mkt_curve_t *mkt_active_curve(const market_state_t *st, int sym_idx)
+{
+    if (st->daily_mode && (st->view == MKT_VIEW_ESP || st->view == MKT_VIEW_DETAIL)) {
+        return &st->snap.daily_curves[sym_idx];
+    }
+    return &st->snap.curves[sym_idx];
+}
+
+static bool mkt_chart_bounds(uint8_t view, int *cx, int *cy, int *cw, int *ch)
+{
+    if (view == MKT_VIEW_ESP) {
+        *cx = 22; *cy = 166; *cw = 436; *ch = 172;
+        return true;
+    }
+    if (view == MKT_VIEW_DETAIL) {
+        *cx = 22; *cy = 162; *cw = 436; *ch = 176;
+        return true;
+    }
+    return false;
+}
+
+static int mkt_active_chart_sym(const market_state_t *st)
+{
+    if (st->view == MKT_VIEW_ESP) return MP_MKT_SYM_ESP;
+    if (st->view == MKT_VIEW_DETAIL) {
+        return mp_clampi((int)st->detail_sym, 0, MP_MKT_SYMBOL_COUNT - 1);
+    }
+    return -1;
+}
+
+static void mkt_scrub_label(const mp_mkt_curve_t *cv, int idx, char *buf, size_t cap)
+{
+    if (!cv || idx < 0 || idx >= (int)cv->count) {
+        snprintf(buf, cap, "--");
+        return;
+    }
+    if (cv->pt_labels[idx][0] != '\0') {
+        snprintf(buf, cap, "%s", cv->pt_labels[idx]);
+        return;
+    }
+    if (idx == 0 && cv->start_hm[0] != '\0') {
+        snprintf(buf, cap, "%s", cv->start_hm);
+    } else if (idx == (int)cv->count - 1 && cv->end_hm[0] != '\0') {
+        snprintf(buf, cap, "%s", cv->end_hm);
+    } else if (cv->date_str[0] != '\0') {
+        snprintf(buf, cap, "%s", cv->date_str);
+    } else {
+        snprintf(buf, cap, "#%d", idx + 1);
+    }
+}
+
+static void mkt_clear_scrub(market_state_t *st)
+{
+    st->scrubbing = false;
+    st->scrub_moved = false;
+    st->scrub_idx = -1;
+}
+
 static void mkt_request_refresh(mp_ctx_t *ctx, market_state_t *st,
                                 bool want_quotes, bool want_curves, bool missing_only)
 {
     uint32_t flags = want_quotes ? MP_MKT_REQ_QUOTES : 0u;
     uint8_t mask = 0u;
     if (want_curves) {
+        bool want_daily = st->daily_mode &&
+                          (st->view == MKT_VIEW_ESP || st->view == MKT_VIEW_DETAIL);
         mask = mkt_curve_mask_for_view(st);
         if (missing_only) {
-            mask = (uint8_t)(mask & (uint8_t)(~st->snap.curve_mask));
+            uint8_t have = want_daily ? st->snap.daily_curve_mask : st->snap.curve_mask;
+            mask = (uint8_t)(mask & (uint8_t)(~have));
         }
-        if (mask != 0u) flags |= MP_MKT_REQ_CURVE_MASK;
+        if (mask != 0u) {
+            flags |= want_daily ? MP_MKT_REQ_CURVE_DAILY : MP_MKT_REQ_CURVE_MASK;
+        }
     }
     if (flags != 0u) {
         (void)mp_market_net_request(flags, mask, mkt_wifi_online_hint(ctx));
@@ -336,6 +405,7 @@ static void mkt_switch_tab(mp_ctx_t *ctx, market_state_t *st, uint8_t next_tab)
     if (st->view != next_tab) mp_mcp_context_changed();
     st->view = next_tab;
     st->prev_tab = next_tab;
+    mkt_clear_scrub(st);
     if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
     /* Fetch any curves not yet loaded for this tab */
     mkt_request_refresh(ctx, st, (st->snap.quote_seq == 0u), true, true);
@@ -348,8 +418,18 @@ static void mkt_open_detail(mp_ctx_t *ctx, market_state_t *st, int sym_idx)
     st->prev_tab = (uint8_t)mp_market_get_meta(sym_idx)->group;
     st->detail_sym = (uint8_t)sym_idx;
     st->view = MKT_VIEW_DETAIL;
+    mkt_clear_scrub(st);
     if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
     mkt_request_refresh(ctx, st, (st->snap.quote_seq == 0u), true, false);
+}
+
+static void mkt_set_daily_mode(mp_ctx_t *ctx, market_state_t *st, bool daily)
+{
+    if (st->daily_mode == daily) return;
+    st->daily_mode = daily;
+    mkt_clear_scrub(st);
+    if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+    mkt_request_refresh(ctx, st, false, true, true);
 }
 
 static void mkt_toggle_color(mp_ctx_t *ctx, market_state_t *st)
@@ -465,19 +545,41 @@ static void mkt_render_price_header(const mp_ctx_t *ctx, const market_state_t *s
 {
     const mp_mkt_meta_t *meta = mp_market_get_meta(sym_idx);
     const mp_mkt_quote_t *q = &st->snap.quotes[sym_idx];
+    const mp_mkt_curve_t *cv = mkt_active_curve(st, sym_idx);
     bool en = ctx->lang_en;
 
+    bool scrub_on = st->scrubbing && cv->count >= 2u &&
+                    st->scrub_idx >= 0 && st->scrub_idx < (int)cv->count;
+    float disp_price = q->price;
+    float disp_chg = q->change;
+    float disp_pct = q->pct;
+    bool disp_valid = q->valid;
+    bool disp_delta = q->valid && q->has_delta;
+    char scrub_ts[16] = {0};
+
+    if (scrub_on) {
+        disp_price = cv->pts[st->scrub_idx];
+        float ref = (cv->kind == MP_MKT_CURVE_INTRADAY && q->valid && q->prev_close > 0.0f)
+                        ? q->prev_close
+                        : cv->pts[0];
+        disp_chg = disp_price - ref;
+        disp_pct = (ref > 0.001f) ? (disp_chg / ref) * 100.0f : 0.0f;
+        disp_valid = true;
+        disp_delta = true;
+        mkt_scrub_label(cv, st->scrub_idx, scrub_ts, sizeof(scrub_ts));
+    }
+
     uint32_t dim_rgb = MKT_RGB_NEUT_DIM;
-    uint32_t acc_rgb = q->valid && q->has_delta ? mkt_accent_rgb(q->pct, st->cn_red_up, &dim_rgb) : MKT_RGB_NEUT;
+    uint32_t acc_rgb = disp_delta ? mkt_accent_rgb(disp_pct, st->cn_red_up, &dim_rgb) : MKT_RGB_NEUT;
     uint16_t acc_c = mp_rgb565(acc_rgb);
     uint16_t dim_c = mp_rgb565(dim_rgb);
 
     /* Right side first: measure Delta pill so Price never crowds it */
     char delta_str[36];
-    if (q->valid && q->has_delta) {
+    if (disp_delta) {
         char chg_s[16], pct_s[16];
-        mkt_fmt_num(chg_s, sizeof(chg_s), q->change, 2u, false, true);
-        mkt_fmt_pct(pct_s, sizeof(pct_s), q->pct, true);
+        mkt_fmt_num(chg_s, sizeof(chg_s), disp_chg, 2u, false, true);
+        mkt_fmt_pct(pct_s, sizeof(pct_s), disp_pct, true);
         snprintf(delta_str, sizeof(delta_str), "%s  %s", chg_s, pct_s);
     } else if (st->snap.busy || st->snap.net_state == MP_MKT_NET_SYNCING) {
         snprintf(delta_str, sizeof(delta_str), "%s", en ? "Syncing..." : "同步中...");
@@ -500,8 +602,8 @@ static void mkt_render_price_header(const mp_ctx_t *ctx, const market_state_t *s
 
     /* Price (left): dynamically sized to guarantee >= 14px breathing gap to pill */
     char price_str[24];
-    if (q->valid) {
-        mkt_fmt_num(price_str, sizeof(price_str), q->price, 2u, !meta->is_stock, false);
+    if (disp_valid) {
+        mkt_fmt_num(price_str, sizeof(price_str), disp_price, 2u, !meta->is_stock, false);
     } else {
         snprintf(price_str, sizeof(price_str), "--.--");
     }
@@ -510,7 +612,7 @@ static void mkt_render_price_header(const mp_ctx_t *ctx, const market_state_t *s
     if (meta->currency[0] != '\0') {
         /* Draw ¥ in MP_FONT_LG (DISP_48 is ASCII-only) baseline-aligned to DISP_48 */
         mp_font_draw(fb, MP_FONT_LG, px, top_y + 15, meta->currency,
-                     q->valid ? MKT_C_SEC : MKT_C_QUIET, 255u);
+                     disp_valid ? MKT_C_SEC : MKT_C_QUIET, 255u);
         px += mp_font_measure(MP_FONT_LG, meta->currency) + 2;
     }
 
@@ -520,24 +622,40 @@ static void mkt_render_price_header(const mp_ctx_t *ctx, const market_state_t *s
                              : MP_FONT_LG;
     int py_off = (pfont == MP_FONT_DISP_48) ? 0 : 10;
     mp_font_draw(fb, pfont, px, top_y + py_off, price_str,
-                 q->valid ? MKT_C_INK : MKT_C_QUIET, 255u);
+                 scrub_on ? MP_C_ORANGE : (disp_valid ? MKT_C_INK : MKT_C_QUIET), 255u);
 
     mp_gfx_fill_round_rect(fb, pill_x, pill_y, pill_w, pill_h, 10, dim_c);
-    mp_gfx_stroke_round_rect(fb, pill_x, pill_y, pill_w, pill_h, 10, 1, acc_c, 130u);
+    mp_gfx_stroke_round_rect(fb, pill_x, pill_y, pill_w, pill_h, 10, 1,
+                             scrub_on ? MP_C_ORANGE : acc_c, scrub_on ? 215u : 130u);
     int dt_y = pill_y + (pill_h - mp_font_line_height(dfont)) / 2;
     mp_font_draw_aligned(fb, dfont, pill_x, dt_y, pill_w, MP_ALIGN_CENTER, delta_str, acc_c, 255u);
 
-    /* Prev close caption below delta pill */
-    char prev_str[32];
-    if (q->valid && q->prev_close > 0.0f) {
-        char pc[18];
-        mkt_fmt_num(pc, sizeof(pc), q->prev_close, 2u, !meta->is_stock, false);
-        snprintf(prev_str, sizeof(prev_str), "%s %s", en ? "Prev" : "昨收", pc);
+    /* Prev close caption or live crosshair scrub timestamp below delta pill */
+    char prev_str[40];
+    if (scrub_on) {
+        if (cv->kind == MP_MKT_CURVE_DAILY) {
+            snprintf(prev_str, sizeof(prev_str), "%s %s",
+                     en ? "30D ·" : "30日K ·", scrub_ts);
+        } else if (cv->date_str[0] != '\0') {
+            snprintf(prev_str, sizeof(prev_str), "%s %s", cv->date_str, scrub_ts);
+        } else {
+            snprintf(prev_str, sizeof(prev_str), "%s %s", en ? "Time" : "时间", scrub_ts);
+        }
+        int tw = mp_font_measure(MP_FONT_SM, prev_str);
+        mp_gfx_fill_circle(fb, (float)(456 - tw - 10), (float)(top_y + 49), 3.2f, MP_C_ORANGE, 255u);
+        mp_font_draw_aligned(fb, MP_FONT_SM, 250, top_y + 40, 206, MP_ALIGN_RIGHT,
+                             prev_str, MP_C_ORANGE, 255u);
     } else {
-        snprintf(prev_str, sizeof(prev_str), "%s --", en ? "Prev" : "昨收");
+        if (q->valid && q->prev_close > 0.0f) {
+            char pc[18];
+            mkt_fmt_num(pc, sizeof(pc), q->prev_close, 2u, !meta->is_stock, false);
+            snprintf(prev_str, sizeof(prev_str), "%s %s", en ? "Prev" : "昨收", pc);
+        } else {
+            snprintf(prev_str, sizeof(prev_str), "%s --", en ? "Prev" : "昨收");
+        }
+        mp_font_draw_aligned(fb, MP_FONT_SM, 250, top_y + 40, 206, MP_ALIGN_RIGHT,
+                             prev_str, MKT_C_MUTED, 255u);
     }
-    mp_font_draw_aligned(fb, MP_FONT_SM, 250, top_y + 40, 206, MP_ALIGN_RIGHT,
-                         prev_str, MKT_C_MUTED, 255u);
 }
 
 /* Full-width Bloomberg/Apple-Stocks OLED Intraday / Daily Curve Panel */
@@ -547,15 +665,22 @@ static void mkt_render_main_chart(const mp_ctx_t *ctx, const market_state_t *st,
 {
     const mp_mkt_meta_t *meta = mp_market_get_meta(sym_idx);
     const mp_mkt_quote_t *q = &st->snap.quotes[sym_idx];
-    const mp_mkt_curve_t *cv = &st->snap.curves[sym_idx];
+    const mp_mkt_curve_t *cv = mkt_active_curve(st, sym_idx);
     bool en = ctx->lang_en;
 
     mp_gfx_fill_round_rect(fb, cx, cy, cw, ch, 16, MKT_C_SURFACE);
     mp_gfx_stroke_round_rect(fb, cx, cy, cw, ch, 16, 1, MKT_C_BORDER, 255u);
 
-    /* Chart header strip */
+    /* Chart header strip: left title/date + right 1D | 30D segmented toggle pill */
     char title_l[36];
-    if (cv->count >= 2u && cv->kind == MP_MKT_CURVE_DAILY) {
+    if (st->daily_mode) {
+        if (cv->count >= 2u && cv->start_hm[0] && cv->end_hm[0]) {
+            snprintf(title_l, sizeof(title_l), "%s %s~%s",
+                     en ? "30D" : "30日K", cv->start_hm, cv->end_hm);
+        } else {
+            snprintf(title_l, sizeof(title_l), "%s", en ? "30D K-Line" : "近30日K线");
+        }
+    } else if (cv->count >= 2u && cv->kind == MP_MKT_CURVE_DAILY) {
         snprintf(title_l, sizeof(title_l), "%s %s",
                  en ? "30D Trend" : "近30日走势", cv->date_str);
     } else if (cv->count >= 2u && cv->date_str[0]) {
@@ -566,18 +691,21 @@ static void mkt_render_main_chart(const mp_ctx_t *ctx, const market_state_t *st,
     }
     mp_font_draw(fb, MP_FONT_SM, cx + 14, cy + 7, title_l, MKT_C_MUTED, 255u);
 
-    char title_r[32];
-    if (q->valid && q->amplitude > 0.0f) {
-        char amp_s[16];
-        mkt_fmt_pct(amp_s, sizeof(amp_s), q->amplitude, false);
-        snprintf(title_r, sizeof(title_r), "%s %s", en ? "Amp" : "振幅", amp_s);
-    } else if (st->snap.busy) {
-        snprintf(title_r, sizeof(title_r), "%s", en ? "LIVE SYNC" : "实时同步中");
-    } else {
-        snprintf(title_r, sizeof(title_r), "%s", meta->disp_code);
-    }
-    mp_font_draw_aligned(fb, MP_FONT_SM, cx + cw - 170, cy + 7, 156, MP_ALIGN_RIGHT,
-                         title_r, MKT_C_MUTED, 255u);
+    /* Segmented toggle pill: 分时 | 30日K (1D | 30D) at right of chart header */
+    const int tg_w = 132;
+    const int tg_h = 26;
+    const int tg_x = cx + cw - 12 - tg_w;
+    const int tg_y = cy + 4;
+    const int seg_w = tg_w / 2;
+    mp_gfx_fill_round_rect(fb, tg_x, tg_y, tg_w, tg_h, 13, MKT_C_CARD);
+    mp_gfx_stroke_round_rect(fb, tg_x, tg_y, tg_w, tg_h, 13, 1, MKT_C_BORDER, 240u);
+    int act_x = tg_x + (st->daily_mode ? seg_w : 0) + 1;
+    mp_gfx_fill_round_rect(fb, act_x, tg_y + 1, seg_w - 2, tg_h - 2, 12, MKT_C_PILL_ON);
+    mp_gfx_stroke_round_rect(fb, act_x, tg_y + 1, seg_w - 2, tg_h - 2, 12, 1, MP_C_ORANGE, 200u);
+    mp_font_draw_aligned(fb, MP_FONT_SM, tg_x, tg_y + 3, seg_w, MP_ALIGN_CENTER,
+                         en ? "1D" : "分时", !st->daily_mode ? MKT_C_WHITE : MKT_C_MUTED, 255u);
+    mp_font_draw_aligned(fb, MP_FONT_SM, tg_x + seg_w, tg_y + 3, seg_w, MP_ALIGN_CENTER,
+                         en ? "30D" : "30日K", st->daily_mode ? MKT_C_WHITE : MKT_C_MUTED, 255u);
 
     /* Plot bounds */
     int px = cx + 14;
@@ -669,13 +797,36 @@ static void mkt_render_main_chart(const mp_ctx_t *ctx, const market_state_t *st,
             mp_font_draw(fb, MP_FONT_SM, lx, ly - 1, lo_s, MKT_C_MUTED, 245u);
         }
 
-        /* Pulsing live beacon on rightmost point */
-        float ex = xs[n - 1];
-        float ey = ys[n - 1];
-        float pulse = 0.5f + 0.5f * mp_sinf((float)st->anim_ms * 0.0055f);
-        mp_gfx_fill_circle(fb, ex, ey, 5.5f + pulse * 4.5f, acc_c, (uint8_t)(85.0f - pulse * 55.0f));
-        mp_gfx_fill_circle(fb, ex, ey, 3.6f, acc_c, 255u);
-        mp_gfx_fill_circle(fb, ex, ey, 1.8f, MKT_C_WHITE, 255u);
+        /* Pulsing live beacon on rightmost point, or active crosshair scrub overlay */
+        if (st->scrubbing && st->scrub_idx >= 0 && st->scrub_idx < n) {
+            int sidx = st->scrub_idx;
+            float sx_f = xs[sidx];
+            float sy_f = ys[sidx];
+            int sx_i = mkt_iroundf(sx_f);
+            int sy_i = mkt_iroundf(sy_f);
+            mkt_dashed_hline(fb, px, sy_i, pw, 4, 4, MP_C_ORANGE, 105u);
+            mp_gfx_vline(fb, sx_i, py, ph, MP_C_ORANGE, 235u);
+            mp_gfx_fill_circle(fb, sx_f, sy_f, 9.5f, MP_C_ORANGE, 76u);
+            mp_gfx_fill_circle(fb, sx_f, sy_f, 4.6f, MP_C_ORANGE, 255u);
+            mp_gfx_fill_circle(fb, sx_f, sy_f, 2.0f, MKT_C_WHITE, 255u);
+
+            char lbl[16];
+            mkt_scrub_label(cv, sidx, lbl, sizeof(lbl));
+            int lw = mp_font_measure(MP_FONT_SM, lbl) + 10;
+            int lx = mp_clampi(sx_i - lw / 2, px, px + pw - lw);
+            int ly = (sy_i > py + ph / 2) ? (py + 2) : (py + ph - 21);
+            mp_gfx_fill_round_rect_a(fb, lx, ly, lw, 19, 6, MKT_C_CARD, 235u);
+            mp_gfx_stroke_round_rect(fb, lx, ly, lw, 19, 6, 1, MP_C_ORANGE, 210u);
+            mp_font_draw_aligned(fb, MP_FONT_SM, lx, ly - 1, lw, MP_ALIGN_CENTER,
+                                 lbl, MP_C_ORANGE, 255u);
+        } else {
+            float ex = xs[n - 1];
+            float ey = ys[n - 1];
+            float pulse = 0.5f + 0.5f * mp_sinf((float)st->anim_ms * 0.0055f);
+            mp_gfx_fill_circle(fb, ex, ey, 5.5f + pulse * 4.5f, acc_c, (uint8_t)(85.0f - pulse * 55.0f));
+            mp_gfx_fill_circle(fb, ex, ey, 3.6f, acc_c, 255u);
+            mp_gfx_fill_circle(fb, ex, ey, 1.8f, MKT_C_WHITE, 255u);
+        }
 
         /* X-axis time stamps (xs[] spans start_hm..end_hm linearly) */
         int ty = py + ph + 4;
@@ -723,8 +874,8 @@ static void mkt_render_main_chart(const mp_ctx_t *ctx, const market_state_t *st,
         return;
     }
 
-    /* Case 2: Quote loaded, curve loading -> real 3-point anchor (prev -> open -> price) */
-    if (q->valid && q->has_ohl && q->prev_close > 0) {
+    /* Case 2: Quote loaded, curve loading -> real 3-point anchor (intraday only) */
+    if (!st->daily_mode && q->valid && q->has_ohl && q->prev_close > 0) {
         uint32_t acc_rgb = mkt_accent_rgb(q->pct, st->cn_red_up, NULL);
         uint16_t acc_c = mp_rgb565(acc_rgb);
         float p0 = (q->prev_close > 0.0f) ? q->prev_close : q->price;
@@ -1267,6 +1418,7 @@ static void mkt_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
 
     memset(st, 0, sizeof(*st));
     st->cn_red_up = s_cn_red_up;
+    st->scrub_idx = -1;
     st->view = (tab <= MKT_VIEW_US) ? tab : MKT_VIEW_ESP;
     st->prev_tab = st->view;
     st->detail_sym = MP_MKT_SYM_ESP;
@@ -1326,8 +1478,66 @@ static void mkt_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     market_state_t *st = (market_state_t *)state;
     if (!ctx || !st || !ev) return;
 
+    /* Interactive crosshair scrubbing on main chart (MKT_VIEW_ESP / MKT_VIEW_DETAIL) */
+    int chart_sym = mkt_active_chart_sym(st);
+    int cx = 0, cy = 0, cw = 0, ch = 0;
+    bool has_chart = (chart_sym >= 0) && mkt_chart_bounds(st->view, &cx, &cy, &cw, &ch);
+    if (has_chart) {
+        const mp_mkt_curve_t *cv = mkt_active_curve(st, chart_sym);
+        int plot_px = cx + 14;
+        int plot_pw = cw - 28;
+        if (ev->type == MP_INP_DOWN) {
+            st->scrub_moved = false;
+            if (cv->count >= 2u &&
+                ev->x >= cx && ev->x <= cx + cw &&
+                ev->y >= cy + 32 && ev->y <= cy + ch) {
+                int n = mp_clampi((int)cv->count, 2, MP_MKT_CURVE_MAX_PTS);
+                float u = mp_clampf((float)(ev->x - plot_px) / (float)plot_pw, 0.0f, 1.0f);
+                int idx = mp_clampi(mkt_iroundf(u * (float)(n - 1)), 0, n - 1);
+                st->scrubbing = true;
+                st->scrub_idx = (int8_t)idx;
+                st->scrub_sx = ev->x;
+                st->scrub_sy = ev->y;
+                if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_SOFT);
+                return;
+            }
+        } else if (ev->type == MP_INP_MOVE && st->scrubbing) {
+            if (cv->count >= 2u) {
+                int n = mp_clampi((int)cv->count, 2, MP_MKT_CURVE_MAX_PTS);
+                int dx = (int)ev->x - (int)st->scrub_sx;
+                int dy = (int)ev->y - (int)st->scrub_sy;
+                if (dx * dx + dy * dy > 36) st->scrub_moved = true;
+                float u = mp_clampf((float)(ev->x - plot_px) / (float)plot_pw, 0.0f, 1.0f);
+                int idx = mp_clampi(mkt_iroundf(u * (float)(n - 1)), 0, n - 1);
+                if (idx != st->scrub_idx) {
+                    st->scrub_idx = (int8_t)idx;
+                    if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_SOFT);
+                }
+            }
+            return;
+        } else if (ev->type == MP_INP_UP || ev->type == MP_INP_CANCEL) {
+            if (st->scrubbing) {
+                st->scrubbing = false;
+                st->scrub_idx = -1;
+                if (ev->type == MP_INP_CANCEL) st->scrub_moved = false;
+                return;
+            }
+        }
+    } else if (ev->type == MP_INP_UP || ev->type == MP_INP_CANCEL) {
+        mkt_clear_scrub(st);
+    }
+
+    if (st->scrub_moved &&
+        (ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT ||
+         ev->type == MP_INP_SWIPE_UP || ev->type == MP_INP_SWIPE_DOWN)) {
+        st->scrub_moved = false;
+        return;
+    }
+
     /* The prompt intentionally omits the symbol. The tool resolves the foreground view. */
-    if (ev->type == MP_INP_LONG_PRESS && ev->y >= 62 && ctx->trigger_xiaozhi) {
+    if (ev->type == MP_INP_LONG_PRESS && ev->y >= 62 && !st->scrub_moved && ctx->trigger_xiaozhi) {
+        st->scrubbing = false;
+        st->scrub_idx = -1;
         const char *question = st->view == MKT_VIEW_ESP ? "查当前股价" :
                                st->view == MKT_VIEW_DETAIL ? "查当前指数" :
                                "查当前大盘";
@@ -1372,6 +1582,10 @@ static void mkt_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     }
 
     if (ev->type != MP_INP_TAP && ev->type != MP_INP_DOUBLE_TAP) return;
+    if (st->scrub_moved) {
+        st->scrub_moved = false;
+        return;
+    }
 
     /* Detail view touch hits */
     if (st->view == MKT_VIEW_DETAIL) {
@@ -1381,6 +1595,12 @@ static void mkt_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         }
         if (mp_ui_hit_rect(ev->x, ev->y, 326, 0, 154, 66)) {
             mkt_toggle_color(ctx, st);
+            return;
+        }
+        if (mp_ui_hit_rect(ev->x, ev->y, 308, 162, 150, 34)) {
+            bool want_daily = (ev->x >= 380);
+            if (want_daily == st->daily_mode) want_daily = !st->daily_mode;
+            mkt_set_daily_mode(ctx, st, want_daily);
             return;
         }
         if (mp_ui_hit_rect(ev->x, ev->y, 20, 66, 440, 274)) {
@@ -1412,6 +1632,13 @@ static void mkt_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
 
     /* Tab-specific content hits */
     if (st->view == MKT_VIEW_ESP) {
+        /* Segmented 分时 | 30日K (1D | 30D) pill in chart header */
+        if (mp_ui_hit_rect(ev->x, ev->y, 308, 166, 150, 34)) {
+            bool want_daily = (ev->x >= 380);
+            if (want_daily == st->daily_mode) want_daily = !st->daily_mode;
+            mkt_set_daily_mode(ctx, st, want_daily);
+            return;
+        }
         /* Tap price or chart area -> manual refresh */
         if (mp_ui_hit_rect(ev->x, ev->y, 20, 62, 440, 280)) {
             mkt_trigger_manual_refresh(ctx, st);

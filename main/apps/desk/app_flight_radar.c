@@ -40,6 +40,10 @@
 #define RADAR_R2              98
 #define RADAR_R3              146
 #define RADAR_MAX_FLIGHTS     MP_RADAR_MAX_FLIGHTS
+#define RADAR_TRAIL_LEN       8u
+#define RADAR_RANGE_MIN_NM    10.0f
+#define RADAR_RANGE_MAX_NM    120.0f
+#define RADAR_PAN_DEBOUNCE_MS 600u
 #define RADAR_PRESET_COUNT    6u
 #define RADAR_CENTER_COUNT    (1u + RADAR_PRESET_COUNT) /* 0 = IP geo, 1..6 = presets */
 #define RADAR_SWEEP_PERIOD_MS 4200u
@@ -105,7 +109,22 @@ static const radar_center_t k_centers[RADAR_PRESET_COUNT] = {
     {"伦敦", "London",   51.5074f,   -0.1278f},
 };
 
-static const uint16_t k_ranges_nm[3] = {15u, 30u, 60u};
+static const uint16_t k_ranges_nm[4] = {15u, 30u, 60u, 120u};
+
+typedef enum {
+    RADAR_ALT_ALL    = 0, /* 全部 */
+    RADAR_ALT_CRUISE = 1, /* 巡航 >= 20000ft */
+    RADAR_ALT_LOW    = 2, /* 起降 <  20000ft */
+} radar_alt_filter_t;
+
+typedef struct {
+    char id[12];
+    float east_nm[RADAR_TRAIL_LEN];
+    float north_nm[RADAR_TRAIL_LEN];
+    uint8_t head;
+    uint8_t count;
+    uint32_t last_sample_ms;
+} radar_trail_t;
 
 typedef struct {
     float east_nm;
@@ -118,8 +137,23 @@ typedef struct {
 
 typedef struct {
     uint8_t tab;           /* 0=RADAR, 1=NEARBY, 2=DETAIL */
-    uint8_t range_idx;     /* 0=15NM, 1=30NM (default), 2=60NM */
+    uint8_t range_idx;     /* 0=15NM, 1=30NM (default), 2=60NM, 3=120NM */
     uint8_t center_idx;    /* 0=IP-located, 1..6=preset cities */
+    uint8_t alt_filter;    /* radar_alt_filter_t: 0=ALL, 1=巡航, 2=起降 */
+    float range_nm;        /* smooth pinchable range 10..120 NM */
+    bool pinching;
+    float pinch_base_nm;
+    int16_t last_zoom_detent;
+    /* Free single-finger pan & 600ms debounced network fetch */
+    bool panned;
+    float pan_lat;
+    float pan_lon;
+    bool scope_dragging;
+    bool scope_drag_moved;
+    int16_t drag_sx, drag_sy;
+    int16_t drag_lx, drag_ly;
+    bool pan_fetch_pending;
+    uint32_t pan_fetch_due_ms;
     bool sort_by_alt;      /* false=distance, true=altitude */
     bool has_selection;
     bool tracking;
@@ -139,6 +173,7 @@ typedef struct {
     mp_geo_t geo;
     mp_radar_snapshot_t snap;
     radar_flight_dyn_t flights[RADAR_MAX_FLIGHTS];
+    radar_trail_t trails[RADAR_MAX_FLIGHTS];
 } radar_state_t;
 
 _Static_assert(sizeof(radar_state_t) <= MP_APP_STATE_ARENA_BYTES,
@@ -243,8 +278,8 @@ static void radar_record_selection(radar_state_t *st, uint8_t idx)
     }
 }
 
-static bool radar_center_info(const radar_state_t *st, bool en,
-                              const char **out_name, float *out_lat, float *out_lon)
+static bool radar_home_center_info(const radar_state_t *st, bool en,
+                                   const char **out_name, float *out_lat, float *out_lon)
 {
     if (st->center_idx == 0u) {
         if (st->geo.valid) {
@@ -262,6 +297,68 @@ static bool radar_center_info(const radar_state_t *st, bool en,
     if (out_name) *out_name = en ? k_centers[pi].name_en : k_centers[pi].name_zh;
     if (out_lat) *out_lat = k_centers[pi].lat;
     if (out_lon) *out_lon = k_centers[pi].lon;
+    return true;
+}
+
+static bool radar_center_info(const radar_state_t *st, bool en,
+                              const char **out_name, float *out_lat, float *out_lon)
+{
+    if (st->panned) {
+        if (out_name) *out_name = en ? "Panned" : "漫游";
+        if (out_lat) *out_lat = st->pan_lat;
+        if (out_lon) *out_lon = st->pan_lon;
+        return true;
+    }
+    return radar_home_center_info(st, en, out_name, out_lat, out_lon);
+}
+
+static float radar_active_range_nm(const radar_state_t *st)
+{
+    if (st->range_nm >= RADAR_RANGE_MIN_NM && st->range_nm <= RADAR_RANGE_MAX_NM) {
+        return st->range_nm;
+    }
+    return (float)k_ranges_nm[st->range_idx % 4u];
+}
+
+static void radar_trail_push(radar_trail_t *tr, float east_nm, float north_nm, uint32_t now_ms)
+{
+    if (!tr) return;
+    if (tr->count > 0u) {
+        uint8_t last = (uint8_t)((tr->head + RADAR_TRAIL_LEN - 1u) % RADAR_TRAIL_LEN);
+        float dx = east_nm - tr->east_nm[last];
+        float dy = north_nm - tr->north_nm[last];
+        if (dx * dx + dy * dy < 0.0025f) return;
+    }
+    tr->east_nm[tr->head] = east_nm;
+    tr->north_nm[tr->head] = north_nm;
+    tr->head = (uint8_t)((tr->head + 1u) % RADAR_TRAIL_LEN);
+    if (tr->count < RADAR_TRAIL_LEN) tr->count++;
+    tr->last_sample_ms = now_ms;
+}
+
+static void radar_sync_trails(radar_state_t *st)
+{
+    radar_trail_t next[RADAR_MAX_FLIGHTS];
+    memset(next, 0, sizeof(next));
+    uint8_t n = (st->snap.count <= RADAR_MAX_FLIGHTS) ? st->snap.count : (uint8_t)RADAR_MAX_FLIGHTS;
+    for (uint8_t i = 0u; i < n; ++i) {
+        const char *key = flight_key(&st->snap.flights[i]);
+        for (uint8_t j = 0u; j < RADAR_MAX_FLIGHTS; ++j) {
+            if (st->trails[j].id[0] != '\0' && strcmp(st->trails[j].id, key) == 0) {
+                next[i] = st->trails[j];
+                break;
+            }
+        }
+        snprintf(next[i].id, sizeof(next[i].id), "%s", key);
+        radar_trail_push(&next[i], st->flights[i].east_nm, st->flights[i].north_nm, st->elapsed_ms);
+    }
+    memcpy(st->trails, next, sizeof(st->trails));
+}
+
+static bool radar_alt_pass(const radar_state_t *st, const radar_flight_dyn_t *f)
+{
+    if (st->alt_filter == RADAR_ALT_CRUISE) return f->alt_ft >= 20000.0f;
+    if (st->alt_filter == RADAR_ALT_LOW) return f->alt_ft < 20000.0f;
     return true;
 }
 
@@ -283,10 +380,10 @@ static void radar_copy_base_dyn(radar_state_t *st)
 static size_t visible_flights_sorted(const radar_state_t *st, uint8_t out[RADAR_MAX_FLIGHTS])
 {
     uint8_t n = (st->snap.count <= RADAR_MAX_FLIGHTS) ? st->snap.count : (uint8_t)RADAR_MAX_FLIGHTS;
-    float max_nm = (float)k_ranges_nm[st->range_idx % 3u];
+    float max_nm = radar_active_range_nm(st);
     size_t count = 0u;
     for (uint8_t i = 0u; i < n; ++i) {
-        if (flight_dist_nm(&st->flights[i]) <= max_nm) {
+        if (flight_dist_nm(&st->flights[i]) <= max_nm && radar_alt_pass(st, &st->flights[i])) {
             out[count++] = i;
         }
     }
@@ -339,6 +436,7 @@ static void radar_sync_from_net(radar_state_t *st)
     if (st->snap.count > RADAR_MAX_FLIGHTS) st->snap.count = (uint8_t)RADAR_MAX_FLIGHTS;
     st->snap_local_ms = st->elapsed_ms;
     radar_copy_base_dyn(st);
+    radar_sync_trails(st);
 
     bool matched = false;
     if (st->selected_id[0] != '\0') {
@@ -362,7 +460,8 @@ static void radar_request_active(const mp_ctx_t *ctx, radar_state_t *st, bool fo
 {
     float lat = 0.0f, lon = 0.0f;
     if (!radar_center_info(st, false, NULL, &lat, &lon)) return;
-    mp_radar_net_request(lat, lon, 65u, radar_is_online(ctx), force);
+    uint16_t req_nm = (uint16_t)mp_clampf(radar_active_range_nm(st) + 5.0f, 65.0f, 125.0f);
+    mp_radar_net_request(lat, lon, req_nm, radar_is_online(ctx), force);
     radar_sync_from_net(st);
 }
 
@@ -371,11 +470,26 @@ static void radar_cycle_center(mp_ctx_t *ctx, radar_state_t *st)
     st->center_idx = (uint8_t)((st->center_idx + 1u) % RADAR_CENTER_COUNT);
     if (st->center_idx == 0u && !st->geo.valid) st->center_idx = 1u;
     st->user_picked_center = true;
+    st->panned = false;
+    st->pan_fetch_pending = false;
     st->nearby_scroll = 0;
+    memset(st->trails, 0, sizeof(st->trails));
     radar_record_selection(st, 0xFFu);
     st->last_req_ms = st->elapsed_ms;
     radar_request_active(ctx, st, true);
     radar_haptic(ctx, MP_HAPTIC_TICK);
+}
+
+static void radar_recenter_home(mp_ctx_t *ctx, radar_state_t *st)
+{
+    st->panned = false;
+    st->pan_fetch_pending = false;
+    st->scope_dragging = false;
+    st->scope_drag_moved = false;
+    memset(st->trails, 0, sizeof(st->trails));
+    st->last_req_ms = st->elapsed_ms;
+    radar_request_active(ctx, st, true);
+    radar_haptic(ctx, MP_HAPTIC_CLICK);
 }
 
 static const char *radar_status_text(const radar_state_t *st, bool en, uint16_t *out_col)
@@ -426,7 +540,7 @@ static const char *radar_status_text(const radar_state_t *st, bool en, uint16_t 
 static void flight_to_screen(const radar_state_t *st, const radar_flight_dyn_t *f,
                              float *out_x, float *out_y)
 {
-    float range_nm = (float)k_ranges_nm[st->range_idx % 3u];
+    float range_nm = radar_active_range_nm(st);
     float scale = (float)RADAR_R / range_nm;
     *out_x = (float)RADAR_CX + f->east_nm * scale;
     *out_y = (float)RADAR_CY - f->north_nm * scale;
@@ -596,7 +710,7 @@ static void render_tab_radar(mp_canvas_t *fb, const radar_state_t *st, bool en)
 {
     uint8_t vis[RADAR_MAX_FLIGHTS];
     size_t count = visible_flights_sorted(st, vis);
-    uint16_t range_nm = k_ranges_nm[st->range_idx % 3u];
+    uint16_t range_nm = (uint16_t)(radar_active_range_nm(st) + 0.5f);
 
     mp_canvas_clear(fb, COL_BG_BLACK);
 
@@ -670,6 +784,59 @@ static void render_tab_radar(mp_canvas_t *fb, const radar_state_t *st, bool en)
     mp_gfx_fill_circle(fb, (float)RADAR_CX, (float)RADAR_CY, 6.0f, COL_PHOSPHOR, 46u);
     mp_gfx_fill_circle(fb, (float)RADAR_CX, (float)RADAR_CY, 2.5f, COL_PHOSPHOR, 250u);
 
+    /* Compact Altitude Filter pill (top-left outside scope: ALL | 巡航 | 起降) */
+    {
+        const char *af_lbl = (st->alt_filter == RADAR_ALT_CRUISE) ? (en ? "CRZ" : "巡航")
+                           : ((st->alt_filter == RADAR_ALT_LOW)   ? (en ? "T/L" : "起降")
+                                                                  : (en ? "ALL" : "全部"));
+        uint16_t af_col = (st->alt_filter == RADAR_ALT_CRUISE) ? COL_PHOSPHOR
+                        : ((st->alt_filter == RADAR_ALT_LOW)   ? COL_DESC_AMBER : COL_TEXT_SEC);
+        mp_gfx_fill_round_rect(fb, 14, 54, 82, 26, 13, COL_ROW_SEL);
+        mp_gfx_stroke_round_rect(fb, 14, 54, 82, 26, 13, 1,
+                                 (st->alt_filter != RADAR_ALT_ALL) ? af_col : COL_HAIRLINE, 220u);
+        mp_gfx_fill_circle(fb, 28.0f, 67.0f, 3.2f, af_col, 255u);
+        mp_font_draw_aligned(fb, MP_FONT_SM, 34, 58, 56, MP_ALIGN_CENTER, af_lbl, af_col, 255u);
+    }
+
+    /* Compact Recenter button when panned off home (bottom-right outside scope) */
+    if (st->panned) {
+        mp_gfx_fill_round_rect(fb, 376, 338, 86, 28, 14, COL_ROW_SEL);
+        mp_gfx_stroke_round_rect(fb, 376, 338, 86, 28, 14, 1, COL_ACCENT_ORANGE, 235u);
+        mp_gfx_stroke_circle(fb, 391.0f, 352.0f, 4.5f, 1.3f, COL_ACCENT_ORANGE, 255u);
+        mp_gfx_fill_circle(fb, 391.0f, 352.0f, 1.5f, COL_ACCENT_ORANGE, 255u);
+        mp_font_draw_aligned(fb, MP_FONT_SM, 399, 343, 58, MP_ALIGN_CENTER,
+                             en ? "Home" : "回原点", COL_ACCENT_ORANGE, 255u);
+    }
+
+    /* 8-Point Phosphor Breadcrumb Trails behind visible aircraft */
+    {
+        float scale = (float)RADAR_R / radar_active_range_nm(st);
+        float r2_lim = (float)((RADAR_R - 4) * (RADAR_R - 4));
+        for (size_t i = 0; i < count; ++i) {
+            uint8_t idx = vis[i];
+            const radar_trail_t *tr = &st->trails[idx];
+            if (tr->count < 2u) continue;
+            bool locked = st->has_selection && (idx == st->selected_idx);
+            bool desc = (st->flights[idx].vrate_fpm < -80);
+            uint16_t tcol = locked ? COL_ACCENT_ORANGE : (desc ? COL_DESC_AMBER : COL_PHOSPHOR);
+            uint8_t npts = (tr->count <= RADAR_TRAIL_LEN) ? tr->count : (uint8_t)RADAR_TRAIL_LEN;
+            uint8_t start = (uint8_t)((tr->head + RADAR_TRAIL_LEN - npts) % RADAR_TRAIL_LEN);
+            /* Draw oldest..second-newest behind the plane icon */
+            for (uint8_t k = 0u; k + 1u < npts; ++k) {
+                uint8_t slot = (uint8_t)((start + k) % RADAR_TRAIL_LEN);
+                float tx = (float)RADAR_CX + tr->east_nm[slot] * scale;
+                float ty = (float)RADAR_CY - tr->north_nm[slot] * scale;
+                float ddx = tx - (float)RADAR_CX;
+                float ddy = ty - (float)RADAR_CY;
+                if (ddx * ddx + ddy * ddy > r2_lim) continue;
+                float frac = (float)(k + 1u) / (float)npts;
+                uint8_t ta = (uint8_t)(28.0f + frac * (locked ? 150.0f : 115.0f));
+                float tr_r = 1.1f + frac * (locked ? 1.3f : 0.9f);
+                mp_gfx_fill_circle(fb, tx, ty, tr_r, tcol, ta);
+            }
+        }
+    }
+
     /* Aircraft contacts: ordinary crisp white silhouettes first, locked contact on top */
     for (int pass = 0; pass < 2; ++pass) {
         for (size_t i = 0; i < count; ++i) {
@@ -706,7 +873,7 @@ static void render_tab_radar(mp_canvas_t *fb, const radar_state_t *st, bool en)
             uint16_t ac_col = locked ? COL_LOCK_RED : COL_WHITE;
             draw_aircraft_silhouette(fb, sx, sy, f->heading_deg, ac_scale, m->widebody, ac_col, 255u);
 
-            /* Iconic crisp red/orange selection ring (r=16, 2px stroke) on ONE locked aircraft */
+            /* Iconic crisp red/orange selection ring + quick callsign tag on locked aircraft */
             if (locked) {
                 mp_gfx_stroke_circle(fb, sx, sy, 16.0f, 2.0f, COL_LOCK_RED, 255u);
                 if (st->tracking) {
@@ -718,6 +885,18 @@ static void render_tab_radar(mp_canvas_t *fb, const radar_state_t *st, bool en)
                                              COL_ACCENT_ORANGE, pa);
                     }
                 }
+                char tag[28];
+                int fl_t = ((int32_t)f->alt_ft + 50) / 100;
+                snprintf(tag, sizeof(tag), "%.8s FL%03d", flight_label(m), fl_t);
+                int tw = mp_font_measure(MP_FONT_SM, tag) + 12;
+                int tx = (sx + 20.0f + (float)tw <= 462.0f)
+                    ? (int)(sx + 19.0f) : (int)(sx - 19.0f - (float)tw);
+                int ty = mp_clampi((int)(sy - 11.0f), 64, 344);
+                tx = mp_clampi(tx, 16, 464 - tw);
+                mp_gfx_fill_round_rect_a(fb, tx, ty, tw, 22, 6, COL_ROW_SEL, 228u);
+                mp_gfx_stroke_round_rect(fb, tx, ty, tw, 22, 6, 1, COL_ACCENT_ORANGE, 200u);
+                mp_font_draw_aligned(fb, MP_FONT_SM, tx, ty + 2, tw, MP_ALIGN_CENTER,
+                                     tag, COL_WHITE, 255u);
             }
         }
     }
@@ -780,7 +959,7 @@ static void render_tab_nearby(mp_canvas_t *fb, const radar_state_t *st, bool en)
 {
     uint8_t vis[RADAR_MAX_FLIGHTS];
     size_t count = visible_flights_sorted(st, vis);
-    uint16_t range_nm = k_ranges_nm[st->range_idx % 3u];
+    uint16_t range_nm = (uint16_t)(radar_active_range_nm(st) + 0.5f);
 
     mp_canvas_clear(fb, COL_BG_BLACK);
 
@@ -1071,7 +1250,9 @@ static void radar_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
     }
     st->tab = (init_tab <= 2u) ? init_tab : (uint8_t)RADAR_TAB_SCOPE;
     st->range_idx = 1u; /* Default 30NM */
+    st->range_nm = 30.0f;
     st->center_idx = 0u; /* IP-located local center by default */
+    st->alt_filter = RADAR_ALT_ALL;
     st->sort_by_alt = false;
     st->has_selection = false;
     st->tracking = true;
@@ -1123,11 +1304,16 @@ static void radar_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
         mp_tz_net_request_geo();
     }
 
-    if (online != st->prev_online) {
+    if (st->pan_fetch_pending && !st->scope_dragging &&
+        (int32_t)(st->elapsed_ms - st->pan_fetch_due_ms) >= 0) {
+        st->pan_fetch_pending = false;
+        st->last_req_ms = st->elapsed_ms;
+        radar_request_active(ctx, st, true);
+    } else if (online != st->prev_online) {
         st->prev_online = online;
         st->last_req_ms = st->elapsed_ms;
         radar_request_active(ctx, st, false);
-    } else if ((st->elapsed_ms - st->last_req_ms) >= 1000u) {
+    } else if (!st->scope_dragging && (st->elapsed_ms - st->last_req_ms) >= 1000u) {
         st->last_req_ms = st->elapsed_ms;
         radar_request_active(ctx, st, false);
     } else {
@@ -1152,6 +1338,9 @@ static void radar_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
             f->alt_ft = (float)src->alt_ft + ((float)src->vrate_fpm / 60.0f) * age_s;
             if (f->alt_ft < 0.0f) f->alt_ft = 0.0f;
             f->vrate_fpm = src->vrate_fpm;
+            if ((uint32_t)(st->elapsed_ms - st->trails[i].last_sample_ms) >= 1500u) {
+                radar_trail_push(&st->trails[i], f->east_nm, f->north_nm, st->elapsed_ms);
+            }
         }
     }
 }
@@ -1176,6 +1365,8 @@ static void switch_tab(mp_ctx_t *ctx, radar_state_t *st, uint8_t next_tab)
     if (next_tab > 2u || next_tab == st->tab) return;
     st->tab = next_tab;
     st->list_dragging = false;
+    st->scope_dragging = false;
+    st->scope_drag_moved = false;
     radar_haptic(ctx, MP_HAPTIC_TICK);
 }
 
@@ -1187,6 +1378,8 @@ static bool radar_back(mp_ctx_t *ctx, void *state)
     if (st->tab != RADAR_TAB_SCOPE) {
         st->tab = RADAR_TAB_SCOPE;
         st->list_dragging = false;
+        st->scope_dragging = false;
+        st->scope_drag_moved = false;
         return true;
     }
     return false;
@@ -1198,6 +1391,46 @@ static void radar_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     radar_state_t *st = (radar_state_t *)state;
 
     if (ev->type == MP_INP_DOWN) mp_flick_begin(&st->flick, ev->now_ms);
+
+    /* Two-finger pinch zoom (10..120 NM with 10 NM haptic detent) */
+    if (ev->type == MP_INP_PINCH_BEGIN) {
+        st->pinching = true;
+        st->scope_dragging = false;
+        st->scope_drag_moved = false;
+        st->list_dragging = false;
+        st->pinch_base_nm = radar_active_range_nm(st);
+        st->last_zoom_detent = (int16_t)(st->pinch_base_nm / 10.0f + 0.5f);
+        return;
+    }
+    if (ev->type == MP_INP_PINCH_UPDATE && st->pinching) {
+        float scale = (ev->scale_q16 > 0u) ? ((float)ev->scale_q16 / 65536.0f) : 1.0f;
+        scale = mp_clampf(scale, 0.25f, 4.0f);
+        float next_nm = mp_clampf(st->pinch_base_nm / scale, RADAR_RANGE_MIN_NM, RADAR_RANGE_MAX_NM);
+        st->range_nm = next_nm;
+        st->range_idx = (next_nm <= 22.0f) ? 0u : ((next_nm <= 45.0f) ? 1u : ((next_nm <= 90.0f) ? 2u : 3u));
+        int16_t det = (int16_t)(next_nm / 10.0f + 0.5f);
+        if (det != st->last_zoom_detent) {
+            st->last_zoom_detent = det;
+            radar_haptic(ctx, MP_HAPTIC_SOFT);
+        }
+        return;
+    }
+    if (ev->type == MP_INP_PINCH_END) {
+        st->pinching = false;
+        ensure_selected_visible(st);
+        if (st->range_nm > 62.0f) {
+            st->pan_fetch_pending = true;
+            st->pan_fetch_due_ms = st->elapsed_ms + 250u;
+        }
+        return;
+    }
+    if (ev->type == MP_INP_CANCEL) {
+        st->pinching = false;
+        st->scope_dragging = false;
+        st->scope_drag_moved = false;
+        st->list_dragging = false;
+        return;
+    }
 
     if (ev->type == MP_INP_IMU_SHAKE) {
         st->tracking = true;
@@ -1211,12 +1444,94 @@ static void radar_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         return;
     }
 
+    /* Single-finger scope pan on Tab 0 */
+    if (st->tab == RADAR_TAB_SCOPE) {
+        if (ev->type == MP_INP_DOWN) {
+            st->scope_dragging = false;
+            st->scope_drag_moved = false;
+            bool on_alt = (ev->x < 104 && ev->y >= 50 && ev->y < 86);
+            bool on_recenter = (st->panned && ev->x >= 370 && ev->y >= 332 && ev->y < R_STRIP_LINE_Y);
+            if (ev->y >= 54 && ev->y < R_STRIP_LINE_Y && !on_alt && !on_recenter) {
+                st->scope_dragging = true;
+                st->drag_sx = st->drag_lx = ev->x;
+                st->drag_sy = st->drag_ly = ev->y;
+            }
+            return;
+        }
+        if (ev->type == MP_INP_MOVE && st->scope_dragging) {
+            int step_dx = (int)ev->x - (int)st->drag_lx;
+            int step_dy = (int)ev->y - (int)st->drag_ly;
+            st->drag_lx = ev->x;
+            st->drag_ly = ev->y;
+            int tot_dx = (int)ev->x - (int)st->drag_sx;
+            int tot_dy = (int)ev->y - (int)st->drag_sy;
+            if (!st->scope_drag_moved && (tot_dx * tot_dx + tot_dy * tot_dy > 64)) {
+                if (!st->panned) {
+                    float hlat = k_centers[0].lat, hlon = k_centers[0].lon;
+                    (void)radar_home_center_info(st, false, NULL, &hlat, &hlon);
+                    st->pan_lat = hlat;
+                    st->pan_lon = hlon;
+                }
+                st->panned = true;
+                st->scope_drag_moved = true;
+            }
+            if (st->scope_drag_moved && (step_dx != 0 || step_dy != 0)) {
+                float nm_per_px = radar_active_range_nm(st) / (float)RADAR_R;
+                float d_east_nm = -(float)step_dx * nm_per_px;
+                float d_north_nm = (float)step_dy * nm_per_px;
+                st->pan_lat = mp_clampf(st->pan_lat + d_north_nm / 60.0f, -80.0f, 80.0f);
+                float cos_lat = mp_cosf(st->pan_lat * RADAR_DEG2RAD_F);
+                if (cos_lat < 0.15f) cos_lat = 0.15f;
+                st->pan_lon += d_east_nm / (60.0f * cos_lat);
+                if (st->pan_lon > 180.0f) st->pan_lon -= 360.0f;
+                if (st->pan_lon < -180.0f) st->pan_lon += 360.0f;
+
+                /* Shift active flights & breadcrumbs immediately under finger */
+                uint8_t n = (st->snap.count <= RADAR_MAX_FLIGHTS) ? st->snap.count : (uint8_t)RADAR_MAX_FLIGHTS;
+                for (uint8_t i = 0u; i < n; ++i) {
+                    st->flights[i].east_nm -= d_east_nm;
+                    st->flights[i].north_nm -= d_north_nm;
+                    st->snap.flights[i].east_nm -= d_east_nm;
+                    st->snap.flights[i].north_nm -= d_north_nm;
+                    uint8_t tc = (st->trails[i].count <= RADAR_TRAIL_LEN) ? st->trails[i].count : (uint8_t)RADAR_TRAIL_LEN;
+                    for (uint8_t k = 0u; k < tc; ++k) {
+                        uint8_t slot = (uint8_t)((st->trails[i].head + RADAR_TRAIL_LEN - tc + k) % RADAR_TRAIL_LEN);
+                        st->trails[i].east_nm[slot] -= d_east_nm;
+                        st->trails[i].north_nm[slot] -= d_north_nm;
+                    }
+                }
+            }
+            return;
+        }
+        if (ev->type == MP_INP_UP && st->scope_dragging) {
+            st->scope_dragging = false;
+            if (st->scope_drag_moved) {
+                st->pan_fetch_pending = true;
+                st->pan_fetch_due_ms = st->elapsed_ms + RADAR_PAN_DEBOUNCE_MS;
+            }
+            return;
+        }
+    }
+
     if (ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_INTERACT_RIGHT) {
+        if (ev->type == MP_INP_SWIPE_LEFT && st->scope_drag_moved) {
+            st->scope_drag_moved = false;
+            return;
+        }
         if (st->tab < 2u) switch_tab(ctx, st, (uint8_t)(st->tab + 1u));
         return;
     }
     if (ev->type == MP_INP_SWIPE_RIGHT || ev->type == MP_INP_INTERACT_LEFT) {
+        if (ev->type == MP_INP_SWIPE_RIGHT && st->scope_drag_moved) {
+            st->scope_drag_moved = false;
+            return;
+        }
         if (st->tab > 0u) switch_tab(ctx, st, (uint8_t)(st->tab - 1u));
+        return;
+    }
+    if ((ev->type == MP_INP_SWIPE_UP || ev->type == MP_INP_SWIPE_DOWN) &&
+        st->tab == RADAR_TAB_SCOPE && st->scope_drag_moved) {
+        st->scope_drag_moved = false;
         return;
     }
 
@@ -1246,6 +1561,10 @@ static void radar_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     }
 
     if (ev->type != MP_INP_TAP && ev->type != MP_INP_DOUBLE_TAP) return;
+    if (st->scope_drag_moved) {
+        st->scope_drag_moved = false;
+        return;
+    }
 
     /* Top-left Back chevron -> return to Scope or Home */
     if (mp_compact_hit_back(ev->x, ev->y)) {
@@ -1271,11 +1590,15 @@ static void radar_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             return;
         }
 
-        /* Top-right range text (30NM) -> cycle 15NM / 30NM / 60NM */
+        /* Top-right range text (30NM) -> cycle 15NM / 30NM / 60NM / 120NM */
         if (ev->x >= 388 && ev->y < 54) {
-            st->range_idx = (uint8_t)((st->range_idx + 1u) % 3u);
+            st->range_idx = (uint8_t)((st->range_idx + 1u) % 4u);
+            st->range_nm = (float)k_ranges_nm[st->range_idx];
             st->nearby_scroll = 0;
             ensure_selected_visible(st);
+            if (st->range_nm > 62.0f) {
+                radar_request_active(ctx, st, true);
+            }
             radar_haptic(ctx, MP_HAPTIC_TICK);
             return;
         }
@@ -1283,6 +1606,21 @@ static void radar_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         /* Top-right nearby count indicator (附近 09) -> jump to NEARBY */
         if (ev->x >= 292 && ev->x < 388 && ev->y < 54) {
             switch_tab(ctx, st, RADAR_TAB_NEARBY);
+            return;
+        }
+
+        /* Compact Altitude Filter pill (top-left flank: ALL | 巡航 | 起降) */
+        if (ev->x < 104 && ev->y >= 50 && ev->y < 86) {
+            st->alt_filter = (uint8_t)((st->alt_filter + 1u) % 3u);
+            st->nearby_scroll = 0;
+            ensure_selected_visible(st);
+            radar_haptic(ctx, MP_HAPTIC_TICK);
+            return;
+        }
+
+        /* Compact Recenter button when panned off home */
+        if (st->panned && ev->x >= 370 && ev->y >= 332 && ev->y < R_STRIP_LINE_Y) {
+            radar_recenter_home(ctx, st);
             return;
         }
 
@@ -1302,7 +1640,7 @@ static void radar_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             return;
         }
 
-        /* Tap aircraft on radar scope to lock (double-tap locked aircraft -> Detail) */
+        /* Tap aircraft on radar scope to lock; tap selected aircraft again -> Detail jump */
         if (ev->y >= 54 && ev->y < R_STRIP_LINE_Y) {
             uint8_t vis[RADAR_MAX_FLIGHTS];
             size_t count = visible_flights_sorted(st, vis);
@@ -1320,14 +1658,15 @@ static void radar_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
                 }
             }
             if (best_idx >= 0) {
-                if (st->has_selection && (uint8_t)best_idx == st->selected_idx && ev->type == MP_INP_DOUBLE_TAP) {
+                if (st->has_selection && (uint8_t)best_idx == st->selected_idx) {
                     st->tab = RADAR_TAB_DETAIL;
+                    radar_haptic(ctx, MP_HAPTIC_CLICK);
                 } else {
                     radar_record_selection(st, (uint8_t)best_idx);
                     st->tracking = true;
                     st->lock_pulse_start_ms = st->elapsed_ms;
+                    radar_haptic(ctx, MP_HAPTIC_TICK);
                 }
-                radar_haptic(ctx, MP_HAPTIC_TICK);
             }
         }
     } else if (st->tab == RADAR_TAB_NEARBY) {
@@ -1368,8 +1707,9 @@ static void radar_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             st->tracking = true;
             st->lock_pulse_start_ms = st->elapsed_ms;
             float d = flight_dist_nm(&st->flights[sel_idx]);
-            if (d > (float)k_ranges_nm[st->range_idx % 3u]) {
-                st->range_idx = (d <= 30.0f) ? 1u : 2u;
+            if (d > radar_active_range_nm(st)) {
+                st->range_nm = mp_clampf(d + 5.0f, RADAR_RANGE_MIN_NM, RADAR_RANGE_MAX_NM);
+                st->range_idx = (st->range_nm <= 30.0f) ? 1u : ((st->range_nm <= 60.0f) ? 2u : 3u);
             }
             st->tab = RADAR_TAB_SCOPE;
             radar_haptic(ctx, MP_HAPTIC_CLICK);
@@ -1400,7 +1740,7 @@ const mp_app_desc_t mp_app_silk = {
     .icon = MP_ICO_SILK,
     .page = 4,
     .slot = 1,
-    .flags = 0,
+    .flags = MP_APP_FLAG_PINCH,
     .state_size = sizeof(radar_state_t),
     .on_enter = radar_enter,
     .on_exit = radar_exit,

@@ -423,6 +423,8 @@ static bool mkt_parse_minute_array(const char *arr_start, const char *end, mp_mk
     float max_v = 0.0f;
     char first_hm[8] = {0};
     char last_hm[8] = {0};
+    char min_hm[8] = {0};
+    char max_hm[8] = {0};
 
     const char *p = arr_start;
     const char *arr_end = end;
@@ -448,10 +450,22 @@ static bool mkt_parse_minute_array(const char *arr_start, const char *end, mp_mk
                 max_v = val;
                 min_idx = 0u;
                 max_idx = 0u;
-                if (hm[0]) memcpy(first_hm, hm, sizeof(first_hm));
+                if (hm[0]) {
+                    memcpy(first_hm, hm, sizeof(first_hm));
+                    memcpy(min_hm, hm, sizeof(min_hm));
+                    memcpy(max_hm, hm, sizeof(max_hm));
+                }
             } else {
-                if (val < min_v) { min_v = val; min_idx = total; }
-                if (val > max_v) { max_v = val; max_idx = total; }
+                if (val < min_v) {
+                    min_v = val;
+                    min_idx = total;
+                    if (hm[0]) memcpy(min_hm, hm, sizeof(min_hm));
+                }
+                if (val > max_v) {
+                    max_v = val;
+                    max_idx = total;
+                    if (hm[0]) memcpy(max_hm, hm, sizeof(max_hm));
+                }
             }
             if (hm[0]) memcpy(last_hm, hm, sizeof(last_hm));
             total++;
@@ -480,9 +494,14 @@ static bool mkt_parse_minute_array(const char *arr_start, const char *end, mp_mk
         if (!q) break;
 
         float val = 0.0f;
-        if (mkt_parse_minute_entry(p, (size_t)(q - p), &val, NULL)) {
+        char hm[8] = {0};
+        if (mkt_parse_minute_entry(p, (size_t)(q - p), &val, hm)) {
             while (next_k < target_n && sample_idx[next_k] == seen) {
-                out->pts[next_k++] = val;
+                out->pts[next_k] = val;
+                if (hm[0]) {
+                    snprintf(out->pt_labels[next_k], sizeof(out->pt_labels[next_k]), "%.5s", hm);
+                }
+                next_k++;
             }
             seen++;
         }
@@ -497,9 +516,15 @@ static bool mkt_parse_minute_array(const char *arr_start, const char *end, mp_mk
         uint32_t b_max = (max_idx * (next_k - 1u)) / (total - 1u);
         if (b_min > 0u && b_min < next_k - 1u) {
             out->pts[b_min] = min_v;
+            if (min_hm[0]) {
+                snprintf(out->pt_labels[b_min], sizeof(out->pt_labels[b_min]), "%.5s", min_hm);
+            }
         }
         if (b_max > 0u && b_max < next_k - 1u && b_max != b_min) {
             out->pts[b_max] = max_v;
+            if (max_hm[0]) {
+                snprintf(out->pt_labels[b_max], sizeof(out->pt_labels[b_max]), "%.5s", max_hm);
+            }
         }
     }
 
@@ -630,6 +655,7 @@ static bool mkt_parse_kline_array(const char *arr_start, const char *end, mp_mkt
     float hi = ring[0];
     for (uint32_t i = 0u; i < cnt; ++i) {
         out->pts[i] = ring[i];
+        snprintf(out->pt_labels[i], sizeof(out->pt_labels[i]), "%.5s", dt_ring[i]);
         if (ring[i] < lo) lo = ring[i];
         if (ring[i] > hi) hi = ring[i];
     }
@@ -671,6 +697,7 @@ bool mp_market_parse_curve_body(const char *body, size_t len, mp_mkt_curve_t *ou
 static mp_mkt_snapshot_t s_snap;
 static uint32_t s_pending_flags = 0u;
 static uint8_t s_pending_curve_mask = 0u;
+static uint8_t s_pending_daily_mask = 0u;
 /* A quick reopen must never uncancel an in-flight request from the old screen. */
 static _Atomic uint32_t s_generation;
 static uint32_t s_worker_generation; /* Only the single chart worker reads/writes this. */
@@ -744,13 +771,23 @@ static void mkt_commit_quotes(const mp_mkt_quote_t *quotes, int parsed)
     mkt_unlock();
 }
 
-static void mkt_commit_curve(int sym_idx, const mp_mkt_curve_t *curve)
+static void mkt_commit_curve(int sym_idx, const mp_mkt_curve_t *curve, bool daily_slot)
 {
     if (sym_idx < 0 || sym_idx >= MP_MKT_SYMBOL_COUNT || !curve || curve->count < 2u) return;
     mkt_lock();
     if (mkt_cancelled()) { mkt_unlock(); return; }
-    s_snap.curves[sym_idx] = *curve;
-    s_snap.curve_mask |= (uint8_t)(1u << sym_idx);
+    if (daily_slot) {
+        s_snap.daily_curves[sym_idx] = *curve;
+        s_snap.daily_curve_mask |= (uint8_t)(1u << sym_idx);
+    } else {
+        s_snap.curves[sym_idx] = *curve;
+        s_snap.curve_mask |= (uint8_t)(1u << sym_idx);
+        if (curve->kind == MP_MKT_CURVE_DAILY &&
+            (s_snap.daily_curve_mask & (uint8_t)(1u << sym_idx)) == 0u) {
+            s_snap.daily_curves[sym_idx] = *curve;
+            s_snap.daily_curve_mask |= (uint8_t)(1u << sym_idx);
+        }
+    }
     s_snap.seq++;
     mkt_unlock();
 }
@@ -976,9 +1013,11 @@ static void mkt_run_worker(void)
         s_worker_generation = atomic_load_explicit(&s_generation, memory_order_acquire);
         uint32_t req = s_pending_flags;
         uint8_t cmask = s_pending_curve_mask;
+        uint8_t dmask = s_pending_daily_mask;
         s_pending_flags = 0u;
         s_pending_curve_mask = 0u;
-        if (req == 0u && cmask == 0u) {
+        s_pending_daily_mask = 0u;
+        if (req == 0u && cmask == 0u && dmask == 0u) {
             s_worker_running = false;
             s_snap.busy = false;
             s_snap.seq++;
@@ -999,7 +1038,8 @@ static void mkt_run_worker(void)
                 if ((cmask & (uint8_t)(1u << i)) == 0u) continue;
                 /* Prioritize the latest page and quote refresh over old charts. */
                 mkt_lock();
-                bool superseded = mkt_cancelled() || (s_pending_flags & MP_MKT_REQ_CURVE_MASK);
+                bool superseded = mkt_cancelled() ||
+                    ((s_pending_flags & (MP_MKT_REQ_CURVE_MASK | MP_MKT_REQ_CURVE_DAILY)) != 0u);
                 mkt_unlock();
                 if (superseded) break;
 
@@ -1016,7 +1056,25 @@ static void mkt_run_worker(void)
                 }
 
                 if (ok && !mkt_cancelled()) {
-                    mkt_commit_curve(i, &wk->curve);
+                    mkt_commit_curve(i, &wk->curve, false);
+                }
+            }
+        }
+
+        if ((req & MP_MKT_REQ_CURVE_DAILY) != 0u && dmask != 0u) {
+            for (int i = 0; i < MP_MKT_SYMBOL_COUNT; ++i) {
+                if ((dmask & (uint8_t)(1u << i)) == 0u) continue;
+                mkt_lock();
+                bool superseded = mkt_cancelled() ||
+                    ((s_pending_flags & (MP_MKT_REQ_CURVE_MASK | MP_MKT_REQ_CURVE_DAILY)) != 0u);
+                mkt_unlock();
+                if (superseded) break;
+
+                mkt_build_curve_url(i, true, wk->url, sizeof(wk->url));
+                size_t len = mkt_fetch_https(wk->url, wk->rx, sizeof(wk->rx), false);
+                bool ok = (len > 0u) && mp_market_parse_curve_body(wk->rx, len, &wk->curve);
+                if (ok && !mkt_cancelled()) {
+                    mkt_commit_curve(i, &wk->curve, true);
                 }
             }
         }
@@ -1095,6 +1153,7 @@ bool mp_market_net_request(uint32_t req_flags, uint8_t curve_sym_mask, bool wifi
     mkt_lock();
     s_pending_flags |= req_flags;
     if (req_flags & MP_MKT_REQ_CURVE_MASK) s_pending_curve_mask = curve_sym_mask;
+    if (req_flags & MP_MKT_REQ_CURVE_DAILY) s_pending_daily_mask = curve_sym_mask;
     if (!s_snap.fresh_mask) {
         s_snap.net_state = MP_MKT_NET_SYNCING;
     }
@@ -1154,6 +1213,13 @@ bool mp_market_net_request(uint32_t req_flags, uint8_t curve_sym_mask, bool wifi
 #endif
 }
 
+bool mp_market_net_request_curve_mode(uint8_t curve_sym_mask, mp_mkt_curve_kind_t kind,
+                                      bool wifi_hint_online)
+{
+    uint32_t flag = (kind == MP_MKT_CURVE_DAILY) ? MP_MKT_REQ_CURVE_DAILY : MP_MKT_REQ_CURVE_MASK;
+    return mp_market_net_request(flag, curve_sym_mask, wifi_hint_online);
+}
+
 static bool mkt_snapshot(mp_mkt_snapshot_t *out, bool changed_only)
 {
     if (!out) return false;
@@ -1185,6 +1251,7 @@ void mp_market_net_stop(void)
     atomic_fetch_add_explicit(&s_generation, 1, memory_order_release);
     s_pending_flags = 0u;
     s_pending_curve_mask = 0u;
+    s_pending_daily_mask = 0u;
     mkt_unlock();
 
 #ifndef ESP_PLATFORM

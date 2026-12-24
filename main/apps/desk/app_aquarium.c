@@ -454,7 +454,7 @@ static void aq_trigger_shockwave(mp_ctx_t *ctx, aq_state_t *st, float ox, float 
     st->follow_s = 0.0f;
     st->flee_s = heavy ? 0.62f : 0.42f;
     st->flock_t = 0;
-    if (heavy && st->population >= 5) {
+    if (heavy && st->style == AQ_REEF && st->population >= 5) {
         st->heroes[4].puff_ms = 1850u;
         st->heroes[4].puff_v = 9.0f;
     }
@@ -1219,6 +1219,11 @@ static void aq_select_style(mp_ctx_t *ctx, aq_state_t *st, int style)
 {
     st->style = last_style = (uint8_t)(style % AQ_STYLES);
     st->variant = variants[st->style];
+    if (st->style != AQ_REEF) {
+        st->heroes[4].puff_ms = 0u;
+        st->heroes[4].puff = 0.0f;
+        st->heroes[4].puff_v = 0.0f;
+    }
     st->tab = 0;
     st->controls_ms = 2200;
     if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
@@ -1404,14 +1409,36 @@ static void aq_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         float fx = (float)ev->x;
         float fy = (float)ev->y;
 
-        /* Priority 1: Check direct tap on 萌河豚 (generous 40px hit radius) */
-        const aq_swimmer_t *pf = &st->heroes[4];
+        /* Priority 1: Check direct tap on 萌河豚 (only inflates in AQ_REEF) */
+        aq_swimmer_t *pf = &st->heroes[4];
         float pdx = fx - pf->x;
         float pdy = fy - pf->y;
-        float hit_r = 36.0f + pf->puff * 14.0f;
+        float hit_r = (st->style == AQ_REEF) ? (36.0f + pf->puff * 14.0f) : 32.0f;
         if (st->population >= 5 && pdx * pdx + pdy * pdy <= hit_r * hit_r) {
-            aq_trigger_puffer_puff(ctx, st);
-            return;
+            if (st->style == AQ_REEF) {
+                aq_trigger_puffer_puff(ctx, st);
+                return;
+            }
+            pf->dart_t = 0.95f;
+            float d = mp_sqrtf(pdx * pdx + pdy * pdy) + 1.0f;
+            pf->vx = mp_clampf(pf->vx - (pdx / d) * 110.0f, -180.0f, 180.0f);
+            pf->vy = mp_clampf(pf->vy - (pdy / d) * 80.0f, -120.0f, 120.0f);
+            aq_spawn_ripple(st, pf->x, pf->y, (st->style == AQ_DEEP) ? 68.0f : 52.0f,
+                            st->style == AQ_DEEP);
+            if (st->style == AQ_DEEP) {
+                float lx = pf->x + (pf->face > 0.0f ? 1.0f : -1.0f) * 38.0f * pf->scale;
+                float ly = pf->y - 24.0f * pf->scale;
+                for (int b = 0; b < 8; ++b) {
+                    float ang = (float)b * (AQ_TWO_PI_F / 8.0f);
+                    aq_spawn_spark(st, lx, ly,
+                                   mp_cosf(ang) * 58.0f, mp_sinf(ang) * 58.0f,
+                                   0.65f, 2.8f, 0xFFCE7Bu);
+                }
+                if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_SOFT);
+            }
+            if (st->interact_count[AQ_SP_PUFFER] < 999u) {
+                st->interact_count[AQ_SP_PUFFER]++;
+            }
         }
 
         /* Priority 2: Check tap directly on another hero creature for friendly reaction */
@@ -1490,7 +1517,7 @@ static bool aq_mcp_cmd(mp_ctx_t *ctx, void *state, const char *action,
         return true;
     }
     if (strcmp(action, "puff") == 0 || strcmp(action, "puffer") == 0) {
-        if (st->population < 5) return false;
+        if (st->style != AQ_REEF || st->population < 5) return false;
         st->tab = 0u;
         aq_trigger_puffer_puff(ctx, st);
         if (reply && cap > 0u) snprintf(reply, cap, "Pufferfish inflated 1.8x");

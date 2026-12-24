@@ -187,12 +187,18 @@ typedef struct {
     bool facedown;
     uint8_t screen_rot;     /* 0=0°, 1=90° CCW, 2=180°, 3=270°/90° CW */
 
-    /* Magnetometers (Dual BMM150) */
+    /* Magnetometers (Dual BMM150: 0x11 left/slot0, 0x12 right/slot1) */
     bool mag_valid;
     float mag_x_ut, mag_y_ut, mag_z_ut;
     float mag_heading_deg;
     float mag_field_ut;
     float mag_hinge_dz_ut;  /* Left-Right Z diff for camera front/rear flip */
+    bool mag0_valid;
+    bool mag1_valid;
+    uint8_t mag_valid_axes;     /* bit0..2: m0 X/Y/Z valid; bit3..5: m1 X/Y/Z valid */
+    uint8_t mag_overflow_axes;  /* bit0..2: m0 X/Y/Z overflow; bit3..5: m1 X/Y/Z overflow */
+    float mag0_x_ut, mag0_y_ut, mag0_z_ut;
+    float mag1_x_ut, mag1_y_ut, mag1_z_ut;
 
     /* Subboards */
     mp_subboard_kind_t slot_left;

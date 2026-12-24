@@ -48,7 +48,7 @@ Read only the relevant reference.
 | Page 2 生态 | 数字雨 | `main/apps/desk/app_digital_rain.c` | `MP_APP_KINETIC` | `kinetic` |
 | Page 3 工具 | 计算器 | `main/apps/tools/app_calculator.c` | `MP_APP_REMOTE` | `calc` |
 | Page 3 工具 | 信号雷达 | `main/apps/tools/app_signal_radar.c` | `MP_APP_SCORE` | `signal` |
-| Page 3 工具 | 水平罗盘 | `main/apps/tools/app_level.c` | `MP_APP_LEVEL` | `level` |
+| Page 3 工具 | 水平磁探 | `main/apps/tools/app_level.c` | `MP_APP_LEVEL` | `level` |
 | Page 3 工具 | 环境监测 | `main/apps/tools/app_meters.c` | `MP_APP_METERS` | `meters` |
 | Page 3 工具 | 小决定 | `main/apps/tools/app_decision.c` | `MP_APP_LUCKY` | `lucky` |
 | Page 3 工具 | 每日灵签 | `main/apps/tools/app_fortune.c` | `MP_APP_EAR` | `fortune` |

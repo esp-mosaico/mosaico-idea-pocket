@@ -3,6 +3,7 @@
 #include "mp_audio.h"
 #include "mp_jpeg_enc.h"
 #include "mp_photo_save.h"
+#include "mosaico_jpeg.h"
 #include <stdatomic.h>
 
 #include <ctype.h>
@@ -77,6 +78,7 @@ static struct {
     uint32_t echo_bytes[MP_ECHO_SLOTS];
     uint32_t echo_samples[MP_ECHO_SLOTS];
     uint16_t echo_count;
+    uint32_t open_streams;
 #ifdef ESP_PLATFORM
     StaticSemaphore_t mtx_buf;
     SemaphoreHandle_t mtx;
@@ -330,6 +332,11 @@ static void reclaim_worker_task(void *arg)
                           (int32_t)(xTaskGetTickCount() -
                                     (TickType_t)atomic_load_explicit(&s_reclaim_deadline_ticks,
                                                                      memory_order_acquire)) >= 0;
+        if (do_reclaim && s_st.open_streams > 0u) {
+            uint32_t defer = (uint32_t)(xTaskGetTickCount() + pdMS_TO_TICKS(500));
+            atomic_store_explicit(&s_reclaim_deadline_ticks, defer, memory_order_release);
+            do_reclaim = false;
+        }
         if (do_reclaim) {
             /* All mp_storage_* file/dir handles are closed before releasing st_lock(). */
             esp_err_t rerr = mosaico_nand_storage_reclaim();
@@ -820,34 +827,70 @@ bool mp_storage_photo_read_rgb565(int index, uint16_t *dst, int dst_w, int dst_h
         st_unlock();
         return false;
     }
+    char jname[32];
+    snprintf(jname, sizeof(jname), "%s", s_st.index->entries[index].name);
     char rname[40], rpath[200];
-    photo_rgb_name(s_st.index->entries[index].name, rname, sizeof(rname));
+    photo_rgb_name(jname, rname, sizeof(rname));
     make_path(rpath, sizeof(rpath), "photos", rname);
 
-    FILE *f = fopen(rpath, "rb");
-    if (!f) {
-        st_unlock();
-        return false;
-    }
     const size_t expect = (size_t)MP_STORAGE_THUMB_W * MP_STORAGE_THUMB_H * sizeof(uint16_t);
     bool ok = false;
-    if (dst_w == MP_STORAGE_THUMB_W && dst_h == MP_STORAGE_THUMB_H) {
-        ok = (fread(dst, 1u, expect, f) == expect);
-    } else {
-        uint16_t *tmp = (uint16_t *)st_alloc(expect);
-        if (tmp && fread(tmp, 1u, expect, f) == expect) {
-            for (int y = 0; y < dst_h; ++y) {
-                int sy = (y * MP_STORAGE_THUMB_H) / dst_h;
-                for (int x = 0; x < dst_w; ++x) {
-                    int sx = (x * MP_STORAGE_THUMB_W) / dst_w;
-                    dst[y * dst_w + x] = tmp[sy * MP_STORAGE_THUMB_W + sx];
+    FILE *f = fopen(rpath, "rb");
+    if (f) {
+        if (dst_w == MP_STORAGE_THUMB_W && dst_h == MP_STORAGE_THUMB_H) {
+            ok = (fread(dst, 1u, expect, f) == expect);
+        } else {
+            uint16_t *tmp = (uint16_t *)st_alloc(expect);
+            if (tmp && fread(tmp, 1u, expect, f) == expect) {
+                for (int y = 0; y < dst_h; ++y) {
+                    int sy = (y * MP_STORAGE_THUMB_H) / dst_h;
+                    for (int x = 0; x < dst_w; ++x) {
+                        int sx = (x * MP_STORAGE_THUMB_W) / dst_w;
+                        dst[y * dst_w + x] = tmp[sy * MP_STORAGE_THUMB_W + sx];
+                    }
                 }
+                ok = true;
             }
-            ok = true;
+            st_free(tmp);
         }
-        st_free(tmp);
+        fclose(f);
     }
-    fclose(f);
+
+    if (!ok) {
+        /* Fallback: decode persisted .jpg when .rgb thumbnail is missing or corrupted. */
+        char jpath[200];
+        make_path(jpath, sizeof(jpath), "photos", jname);
+        struct stat st;
+        if (stat(jpath, &st) == 0 && st.st_size > 4 && st.st_size <= (off_t)(256u * 1024u)) {
+            size_t jlen = (size_t)st.st_size;
+            uint8_t *jbuf = (uint8_t *)st_alloc(jlen);
+            if (jbuf) {
+                FILE *jf = fopen(jpath, "rb");
+                size_t got = jf ? fread(jbuf, 1u, jlen, jf) : 0u;
+                if (jf) fclose(jf);
+                int jw = 0, jh = 0;
+                if (got == jlen && mosaico_jpeg_get_info(jbuf, jlen, &jw, &jh) &&
+                    jw > 0 && jh > 0 && (size_t)jw * (size_t)jh <= (size_t)(640u * 480u)) {
+                    size_t dec_pix = (size_t)jw * (size_t)jh;
+                    uint16_t *dec = (uint16_t *)st_alloc(dec_pix * sizeof(uint16_t));
+                    int dw = 0, dh = 0;
+                    if (dec && mosaico_jpeg_decode_rgb565(jbuf, jlen, dec, dec_pix, &dw, &dh) &&
+                        dw > 0 && dh > 0) {
+                        for (int y = 0; y < dst_h; ++y) {
+                            int sy = (y * dh) / dst_h;
+                            for (int x = 0; x < dst_w; ++x) {
+                                int sx = (x * dw) / dst_w;
+                                dst[y * dst_w + x] = dec[sy * dw + sx];
+                            }
+                        }
+                        ok = true;
+                    }
+                    st_free(dec);
+                }
+                st_free(jbuf);
+            }
+        }
+    }
     st_unlock();
     return ok;
 }
@@ -947,8 +990,65 @@ size_t mp_storage_file_read_at(bool is_echo, const char *name,
     return got;
 }
 
+bool mp_storage_file_open_read(bool is_echo, const char *name,
+                               mp_storage_file_stream_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    st_lock();
+    char path[200];
+    if (!resolve_media_path_locked(is_echo, name, path, sizeof(path))) {
+        st_unlock();
+        return false;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size <= 0) {
+        st_unlock();
+        return false;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        st_unlock();
+        return false;
+    }
+    out->fp = f;
+    out->size = (uint32_t)st.st_size;
+    out->pos = 0u;
+    s_st.open_streams++;
+    st_unlock();
+    return true;
+}
+
+size_t mp_storage_file_read_stream(mp_storage_file_stream_t *stream,
+                                   uint32_t offset, uint8_t *dst, size_t len)
+{
+    if (!stream || !stream->fp || !dst || len == 0u) return 0u;
+    st_lock();
+    FILE *f = (FILE *)stream->fp;
+    size_t got = 0u;
+    if (stream->pos == offset || fseek(f, (long)offset, SEEK_SET) == 0) {
+        got = fread(dst, 1u, len, f);
+        stream->pos = offset + (uint32_t)got;
+    }
+    st_unlock();
+    return got;
+}
+
+void mp_storage_file_close(mp_storage_file_stream_t *stream)
+{
+    if (!stream || !stream->fp) return;
+    st_lock();
+    fclose((FILE *)stream->fp);
+    stream->fp = NULL;
+    stream->size = 0u;
+    stream->pos = 0u;
+    if (s_st.open_streams > 0u) s_st.open_streams--;
+    st_unlock();
+}
+
 uint32_t mp_storage_file_crc32(bool is_echo, const char *name, uint32_t *out_bytes)
 {
+    if (out_bytes) *out_bytes = 0u;
     st_lock();
     char path[200];
     if (!resolve_media_path_locked(is_echo, name, path, sizeof(path))) {
@@ -960,14 +1060,19 @@ uint32_t mp_storage_file_crc32(bool is_echo, const char *name, uint32_t *out_byt
         st_unlock();
         return 0u;
     }
-    uint8_t buf[1024];
+    size_t bcap = 4096u;
+    uint8_t *heap_buf = (uint8_t *)st_alloc(bcap);
+    uint8_t fallback[128];
+    uint8_t *buf = heap_buf ? heap_buf : fallback;
+    if (!heap_buf) bcap = sizeof(fallback);
     uint32_t crc = 0u;
     uint32_t total = 0u;
     size_t n;
-    while ((n = fread(buf, 1u, sizeof(buf), f)) > 0u) {
+    while ((n = fread(buf, 1u, bcap, f)) > 0u) {
         crc = mp_crc32_update(crc, buf, n);
         total += (uint32_t)n;
     }
+    st_free(heap_buf);
     fclose(f);
     if (out_bytes) *out_bytes = total;
     st_unlock();
@@ -1132,16 +1237,10 @@ bool mp_storage_echo_info(int slot, mp_storage_echo_info_t *out)
         st_unlock();
         return false;
     }
-    char fpath[200];
-    make_path(fpath, sizeof(fpath), "echo", out->name);
-    uint32_t bytes = 0u, samples = 0u;
-    if (read_wav_header_locked(fpath, &bytes, &samples)) {
+    if (s_st.echo_valid[slot]) {
         out->valid = true;
-        out->wav_bytes = bytes;
-        uint32_t ds = (samples * 10u) / MP_AUDIO_RATE;
-        if (ds == 0u && samples > 0u) ds = 1u;
-        if (ds > 100u) ds = 100u;
-        out->duration_ds = (uint16_t)ds;
+        out->wav_bytes = s_st.echo_bytes[slot];
+        out->duration_ds = echo_duration_ds(s_st.echo_samples[slot]);
     }
     st_unlock();
     return out->valid;

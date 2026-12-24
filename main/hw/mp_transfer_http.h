@@ -71,6 +71,18 @@ size_t mp_transfer_list_capacity(void);
 /* Returns zero instead of publishing a truncated list. */
 size_t mp_transfer_build_list_json(char *buf, size_t cap);
 
+/* Pure HTTP Range & Cookie parsers shared by ESP32-S31 and Host ASan/UBSan tests. */
+typedef enum {
+    MP_HTTP_RANGE_NONE = 0,
+    MP_HTTP_RANGE_OK,
+    MP_HTTP_RANGE_UNSATISFIABLE,
+} mp_http_range_status_t;
+
+mp_http_range_status_t mp_http_parse_range(const char *hdr, uint32_t total_size,
+                                           uint32_t *out_start, uint32_t *out_end);
+bool mp_http_extract_cookie(const char *cookie_hdr, const char *name,
+                            char *out_val, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

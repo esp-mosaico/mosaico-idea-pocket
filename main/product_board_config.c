@@ -18,6 +18,7 @@ static bool store_migrate(uint32_t stored_schema, const void *stored_data,
     (void)user_ctx;
     if (!current_data || current_size != sizeof(mp_store_t)) return false;
     mp_store_t *dst = (mp_store_t *)current_data;
+    if (stored_schema == 4 && mp_store_import_v4(dst, stored_data, stored_size)) return true;
     if (stored_schema == 3 && mp_store_import_v3(dst, stored_data, stored_size)) return true;
     if (stored_schema == 2 && mp_store_import_v2(dst, stored_data, stored_size)) return true;
     if (stored_schema == 1 && mp_store_import_v1(dst, stored_data, stored_size)) return true;

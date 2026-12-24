@@ -13,7 +13,6 @@
 static mosaico_state_t s_state;
 static uint32_t s_now_ms = 1000u;
 static unsigned s_cues = 0u;
-static unsigned s_saves = 0u;
 static bool s_modal = false;
 static bool s_managed_startup = false;
 static bool s_status_bar_visible = true;
@@ -22,7 +21,6 @@ static bool s_wifi_setup_allow = true;
 
 bool mosaico_board_product_state_save(void)
 {
-    ++s_saves;
     const mosaico_board_product_state_t *state = product_state_descriptor_get();
     assert(state->validate(state->data, state->size, state->user_context));
     return true;

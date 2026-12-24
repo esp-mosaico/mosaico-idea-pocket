@@ -29,14 +29,20 @@ void ble_store_config_init(void);
 
 static const char *TAG = "mp_ble_xfer";
 #define MP_BLE_DEVICE_NAME "Mosaico-Pocket"
-#define MP_BLE_PUMP_STACK  4096u
+#define MP_BLE_PUMP_STACK  10240u
 #endif
 
+#if defined(ESP_PLATFORM) && defined(CONFIG_BT_NIMBLE_ENABLED)
 static mp_transfer_ble_echo_del_cb_t s_ble_echo_del_cb = NULL;
+#endif
 
 void mp_transfer_ble_set_echo_delete_cb(mp_transfer_ble_echo_del_cb_t cb)
 {
+#if defined(ESP_PLATFORM) && defined(CONFIG_BT_NIMBLE_ENABLED)
     s_ble_echo_del_cb = cb;
+#else
+    (void)cb;
+#endif
 }
 
 bool mp_ble_proto_parse_cmd(const char *raw, size_t len, mp_ble_cmd_t *out)
@@ -137,7 +143,7 @@ static const ble_uuid128_t k_dat_uuid = BLE_UUID128_INIT(
 
 static portMUX_TYPE s_ble_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool s_nimble_inited = false;
-static bool s_hs_synced = false;
+static _Atomic bool s_hs_synced = false;
 static uint8_t s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
 static _Atomic bool s_ble_wanted = false;
 static _Atomic bool s_abort_req = false;
@@ -210,7 +216,8 @@ static void ble_scan_update_locked_check(void)
     portENTER_CRITICAL(&s_ble_mux);
     bool connected = (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
     portEXIT_CRITICAL(&s_ble_mux);
-    bool want = s_hs_synced && atomic_load_explicit(&s_scan_wanted, memory_order_acquire) && !connected;
+    bool want = atomic_load_explicit(&s_hs_synced, memory_order_acquire) &&
+                atomic_load_explicit(&s_scan_wanted, memory_order_acquire) && !connected;
     if (!want) {
         if (ble_gap_disc_active()) (void)ble_gap_disc_cancel();
         portENTER_CRITICAL(&s_ble_mux);
@@ -242,7 +249,8 @@ static void ble_scan_update_locked_check(void)
 
 static void ble_start_advertising_locked_check(void)
 {
-    if (!s_hs_synced || !atomic_load_explicit(&s_ble_wanted, memory_order_acquire)) return;
+    if (!atomic_load_explicit(&s_hs_synced, memory_order_acquire) ||
+        !atomic_load_explicit(&s_ble_wanted, memory_order_acquire)) return;
     portENTER_CRITICAL(&s_ble_mux);
     bool connected = (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
     portEXIT_CRITICAL(&s_ble_mux);
@@ -286,6 +294,8 @@ static void ble_pump_task(void *arg)
 
         mp_ble_cmd_t cmd;
         bool has = false;
+        uint16_t conn = BLE_HS_CONN_HANDLE_NONE;
+        uint16_t mtu = 23u;
         portENTER_CRITICAL(&s_ble_mux);
         if (s_has_pending_cmd) {
             cmd = s_pending_cmd;
@@ -294,15 +304,34 @@ static void ble_pump_task(void *arg)
             s_ble_st.busy = true;
             s_ble_st.progress_pct = 0u;
         }
-        uint16_t mtu = s_ble_st.mtu;
+        conn = s_conn_handle;
+        mtu = s_ble_st.mtu;
         portEXIT_CRITICAL(&s_ble_mux);
         if (!has) continue;
+
+        if (conn != BLE_HS_CONN_HANDLE_NONE) {
+            uint16_t live_mtu = ble_att_mtu(conn);
+            if (live_mtu >= 23u) {
+                mtu = live_mtu;
+                portENTER_CRITICAL(&s_ble_mux);
+                if (s_conn_handle == conn) s_ble_st.mtu = live_mtu;
+                portEXIT_CRITICAL(&s_ble_mux);
+            }
+        }
 
         atomic_store_explicit(&s_abort_req, false, memory_order_release);
         size_t max_notify = (mtu > 23u) ? (size_t)(mtu - 3u) : 20u;
         if (max_notify > 240u) max_notify = 240u;
 
-        if (cmd.kind == MP_BLE_CMD_LIST) {
+        if (cmd.kind == MP_BLE_CMD_DEL_PHOTO) {
+            bool ok = mp_storage_photo_delete_by_name(cmd.filename);
+            ble_notify_ctl_str(ok ? "{\"deleted\":true}" : "{\"deleted\":false}");
+        } else if (cmd.kind == MP_BLE_CMD_DEL_ECHO) {
+            int slot = -1;
+            bool ok = mp_storage_echo_delete_by_name(cmd.filename, &slot);
+            if (ok && slot >= 0 && s_ble_echo_del_cb) s_ble_echo_del_cb(slot);
+            ble_notify_ctl_str(ok ? "{\"deleted\":true}" : "{\"deleted\":false}");
+        } else if (cmd.kind == MP_BLE_CMD_LIST) {
             const size_t jcap = mp_transfer_list_capacity();
             char *jbuf = (char *)heap_caps_malloc(jcap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (jbuf) {
@@ -333,53 +362,83 @@ static void ble_pump_task(void *arg)
             if (fsize == 0u) {
                 ble_notify_ctl_str("{\"err\":\"not_found\"}");
             } else {
-                char hdr[128];
-                snprintf(hdr, sizeof(hdr),
-                         "{\"ok\":true,\"kind\":\"%s\",\"name\":\"%s\",\"size\":%u,\"crc32\":\"%08X\"}",
-                         is_echo ? "echo" : "photo", cmd.filename, (unsigned)fsize, (unsigned)crc);
-                ble_notify_ctl_str(hdr);
-                vTaskDelay(pdMS_TO_TICKS(15));
+                portENTER_CRITICAL(&s_ble_mux);
+                memcpy(s_ble_st.last_file, cmd.filename, sizeof(s_ble_st.last_file));
+                s_ble_st.last_file[sizeof(s_ble_st.last_file) - 1u] = '\0';
+                portEXIT_CRITICAL(&s_ble_mux);
 
-                size_t payload_max = (max_notify > 4u) ? (max_notify - 4u) : 16u;
-                uint32_t off = 0u;
-                bool ok = true;
-                while (off < fsize && !atomic_load_explicit(&s_abort_req, memory_order_acquire)) {
-                    size_t want = fsize - off;
-                    if (want > payload_max) want = payload_max;
-                    pkt[0] = (uint8_t)(off & 0xFFu);
-                    pkt[1] = (uint8_t)((off >> 8) & 0xFFu);
-                    pkt[2] = (uint8_t)((off >> 16) & 0xFFu);
-                    pkt[3] = (uint8_t)((off >> 24) & 0xFFu);
-                    size_t got = mp_storage_file_read_at(is_echo, cmd.filename, off, pkt + 4, want);
-                    if (got == 0u) { ok = false; break; }
-                    if (!ble_notify_bytes(s_dat_val_handle, pkt, 4u + got)) { ok = false; break; }
-                    off += (uint32_t)got;
-
-                    uint8_t pct = (uint8_t)((uint64_t)off * 100u / fsize);
-                    portENTER_CRITICAL(&s_ble_mux);
-                    s_ble_st.progress_pct = pct;
-                    portEXIT_CRITICAL(&s_ble_mux);
-                    vTaskDelay(pdMS_TO_TICKS(5));
-                }
-                if (ok && off == fsize) {
-                    char fin[96];
-                    snprintf(fin, sizeof(fin), "{\"done\":true,\"size\":%u,\"crc32\":\"%08X\"}",
-                             (unsigned)fsize, (unsigned)crc);
-                    ble_notify_ctl_str(fin);
-                    portENTER_CRITICAL(&s_ble_mux);
-                    s_ble_st.transfers++;
-                    memcpy(s_ble_st.last_file, cmd.filename, sizeof(s_ble_st.last_file));
-                    s_ble_st.last_file[sizeof(s_ble_st.last_file) - 1u] = '\0';
-                    s_ble_st.progress_pct = 100u;
-                    portEXIT_CRITICAL(&s_ble_mux);
+                mp_storage_file_stream_t stream;
+                if (!mp_storage_file_open_read(is_echo, cmd.filename, &stream)) {
+                    ble_notify_ctl_str("{\"err\":\"not_found\"}");
                 } else {
-                    ble_notify_ctl_str("{\"err\":\"aborted\"}");
+                    const size_t blk_cap = 4096u;
+                    uint8_t *rbuf = (uint8_t *)heap_caps_malloc(blk_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                    uint8_t small_blk[256];
+                    uint8_t *blk = rbuf ? rbuf : small_blk;
+                    size_t eff_cap = rbuf ? blk_cap : sizeof(small_blk);
+
+                    char hdr[128];
+                    snprintf(hdr, sizeof(hdr),
+                             "{\"ok\":true,\"kind\":\"%s\",\"name\":\"%s\",\"size\":%u,\"crc32\":\"%08X\"}",
+                             is_echo ? "echo" : "photo", cmd.filename, (unsigned)fsize, (unsigned)crc);
+                    ble_notify_ctl_str(hdr);
+                    vTaskDelay(pdMS_TO_TICKS(15));
+
+                    size_t payload_max = (max_notify > 4u) ? (max_notify - 4u) : 16u;
+                    uint32_t off = 0u;
+                    bool ok = true;
+                    while (off < fsize && !atomic_load_explicit(&s_abort_req, memory_order_acquire)) {
+                        size_t blk_want = fsize - off;
+                        if (blk_want > eff_cap) blk_want = eff_cap;
+                        size_t blk_got = mp_storage_file_read_stream(&stream, off, blk, blk_want);
+                        if (blk_got == 0u) { ok = false; break; }
+                        size_t pos = 0u;
+                        while (pos < blk_got && !atomic_load_explicit(&s_abort_req, memory_order_acquire)) {
+                            size_t take = blk_got - pos;
+                            if (take > payload_max) take = payload_max;
+                            pkt[0] = (uint8_t)(off & 0xFFu);
+                            pkt[1] = (uint8_t)((off >> 8) & 0xFFu);
+                            pkt[2] = (uint8_t)((off >> 16) & 0xFFu);
+                            pkt[3] = (uint8_t)((off >> 24) & 0xFFu);
+                            memcpy(pkt + 4, blk + pos, take);
+                            if (!ble_notify_bytes(s_dat_val_handle, pkt, 4u + take)) { ok = false; break; }
+                            off += (uint32_t)take;
+                            pos += take;
+
+                            uint8_t pct = (uint8_t)((uint64_t)off * 100u / fsize);
+                            portENTER_CRITICAL(&s_ble_mux);
+                            s_ble_st.progress_pct = pct;
+                            portEXIT_CRITICAL(&s_ble_mux);
+                            vTaskDelay(pdMS_TO_TICKS(5));
+                        }
+                        if (!ok) break;
+                    }
+                    mp_storage_file_close(&stream);
+                    free(rbuf);
+                    if (ok && off == fsize) {
+                        char fin[96];
+                        snprintf(fin, sizeof(fin), "{\"done\":true,\"size\":%u,\"crc32\":\"%08X\"}",
+                                 (unsigned)fsize, (unsigned)crc);
+                        ble_notify_ctl_str(fin);
+                        portENTER_CRITICAL(&s_ble_mux);
+                        s_ble_st.transfers++;
+                        s_ble_st.progress_pct = 100u;
+                        portEXIT_CRITICAL(&s_ble_mux);
+                    } else {
+                        portENTER_CRITICAL(&s_ble_mux);
+                        bool preempted = s_has_pending_cmd;
+                        bool still_conn = (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
+                        portEXIT_CRITICAL(&s_ble_mux);
+                        if (!preempted && still_conn) {
+                            ble_notify_ctl_str("{\"err\":\"aborted\"}");
+                        }
+                    }
                 }
             }
         }
 
         portENTER_CRITICAL(&s_ble_mux);
-        s_ble_st.busy = false;
+        if (!s_has_pending_cmd) s_ble_st.busy = false;
         portEXIT_CRITICAL(&s_ble_mux);
     }
 }
@@ -424,18 +483,6 @@ static int ble_gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
                 ble_notify_ctl_str("{\"stopped\":true}");
                 return 0;
             }
-            if (cmd.kind == MP_BLE_CMD_DEL_PHOTO) {
-                bool ok = mp_storage_photo_delete_by_name(cmd.filename);
-                ble_notify_ctl_str(ok ? "{\"deleted\":true}" : "{\"deleted\":false}");
-                return 0;
-            }
-            if (cmd.kind == MP_BLE_CMD_DEL_ECHO) {
-                int slot = -1;
-                bool ok = mp_storage_echo_delete_by_name(cmd.filename, &slot);
-                if (ok && slot >= 0 && s_ble_echo_del_cb) s_ble_echo_del_cb(slot);
-                ble_notify_ctl_str(ok ? "{\"deleted\":true}" : "{\"deleted\":false}");
-                return 0;
-            }
             if (cmd.kind == MP_BLE_CMD_STATUS) {
                 mp_storage_info_t si;
                 mp_storage_get_info(&si);
@@ -446,7 +493,8 @@ static int ble_gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
                 ble_notify_ctl_str(msg);
                 return 0;
             }
-            /* Async streaming commands (LIST / GET_PHOTO / GET_ECHO) */
+            /* Async NAND/streaming commands (LIST / GET_* / DEL_*): keep file I/O off
+             * the 4 KB nimble_host stack by dispatching to the 10 KB pump worker. */
             atomic_store_explicit(&s_abort_req, true, memory_order_release);
             portENTER_CRITICAL(&s_ble_mux);
             s_pending_cmd = cmd;
@@ -528,11 +576,13 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_SUBSCRIBE:
+        portENTER_CRITICAL(&s_ble_mux);
         if (event->subscribe.attr_handle == s_ctl_val_handle) {
             s_ctl_sub = event->subscribe.cur_notify != 0u;
         } else if (event->subscribe.attr_handle == s_dat_val_handle) {
             s_dat_sub = event->subscribe.cur_notify != 0u;
         }
+        portEXIT_CRITICAL(&s_ble_mux);
         return 0;
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -620,8 +670,9 @@ static void ble_on_sync(void)
     if (rc == 0) {
         rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
     }
-    s_hs_synced = (rc == 0);
-    if (s_hs_synced) {
+    bool synced = (rc == 0);
+    atomic_store_explicit(&s_hs_synced, synced, memory_order_release);
+    if (synced) {
         ESP_LOGW(TAG, "NimBLE synced (addr_type=%u)", (unsigned)s_own_addr_type);
         ble_start_advertising_locked_check();
         ble_scan_update_locked_check();
@@ -631,7 +682,7 @@ static void ble_on_sync(void)
 static void ble_on_reset(int reason)
 {
     ESP_LOGW(TAG, "NimBLE reset reason=%d", reason);
-    s_hs_synced = false;
+    atomic_store_explicit(&s_hs_synced, false, memory_order_release);
 #if defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER)
     portENTER_CRITICAL(&s_ble_mux);
     s_scan_active = false;
@@ -666,6 +717,7 @@ static bool ble_ensure_inited(void)
     ble_svc_gatt_init();
     if (ble_gatts_count_cfg(k_gatt_svcs) != 0 || ble_gatts_add_svcs(k_gatt_svcs) != 0) {
         ESP_LOGW(TAG, "NimBLE GATT register failed");
+        (void)nimble_port_deinit();
         return false;
     }
     (void)ble_svc_gap_device_name_set(MP_BLE_DEVICE_NAME);
@@ -675,9 +727,14 @@ static bool ble_ensure_inited(void)
         s_pump_sem = xSemaphoreCreateBinaryStatic(&s_pump_sem_buf);
     }
     if (!s_pump_task) {
-        (void)xTaskCreatePinnedToCoreWithCaps(
-            ble_pump_task, "mp_ble_pump", MP_BLE_PUMP_STACK, NULL, 3,
-            &s_pump_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (xTaskCreatePinnedToCoreWithCaps(
+                ble_pump_task, "mp_ble_pump", MP_BLE_PUMP_STACK, NULL, 3,
+                &s_pump_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+            s_pump_task = NULL;
+            ESP_LOGW(TAG, "Failed to create mp_ble_pump task");
+            (void)nimble_port_deinit();
+            return false;
+        }
     }
 
     nimble_port_freertos_init(ble_host_task);
@@ -690,7 +747,7 @@ bool mp_transfer_ble_start(void)
 {
     atomic_store_explicit(&s_ble_wanted, true, memory_order_release);
     if (!ble_ensure_inited()) return false;
-    if (s_hs_synced) {
+    if (atomic_load_explicit(&s_hs_synced, memory_order_acquire)) {
         ble_start_advertising_locked_check();
     }
     return true;
@@ -749,7 +806,7 @@ bool mp_ble_scan_start(void)
     }
     atomic_store_explicit(&s_scan_wanted, true, memory_order_release);
     if (!ble_ensure_inited()) return false;
-    if (s_hs_synced) ble_scan_update_locked_check();
+    if (atomic_load_explicit(&s_hs_synced, memory_order_acquire)) ble_scan_update_locked_check();
     return true;
 #else
     return false;

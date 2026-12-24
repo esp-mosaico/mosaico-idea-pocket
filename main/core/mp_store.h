@@ -16,11 +16,28 @@ extern "C" {
 #endif
 
 #define MP_STORE_MAGIC   0x4D504B31u /* "MPK1" */
-#define MP_STORE_VERSION 4u
+#define MP_STORE_VERSION 5u
 #define MP_LAYOUT_SLOTS (MP_APP_LIMIT + 3)
 #define MP_EXTRA_SLOTS (MP_APP_LIMIT - MP_APP_COUNT)
 #define MP_REMINDER_SLOTS 8
 #define MP_APP_DATA_BYTES 16
+#define MP_MAG_TAG_MAX 6u
+#define MP_MAG_ICON_COUNT 8u
+
+typedef struct {
+    uint8_t valid;         /* 0=empty, 1=learned */
+    uint8_t icon_id;       /* 0..7 preset label/icon */
+    uint8_t mask;          /* 6-bit mask of valid baseline-referenced axes */
+    uint8_t sat_mask;      /* 6-bit mask of newly-saturated axes */
+    uint8_t unclip_mask;   /* 6-bit mask of chassis-clipped axes pulled into range */
+    uint8_t reserved0;
+    uint16_t tol_ut;       /* adaptive capture tolerance radius (µT) */
+    int16_t vec[6];        /* 6-axis ΔB in µT: [Lx, Ly, Lz, Rx, Ry, Rz] */
+    uint16_t hits;         /* total recognition count */
+    uint16_t reserved1;
+} mp_mag_tag_t;
+
+_Static_assert(sizeof(mp_mag_tag_t) == 24u, "mp_mag_tag_t layout must stay 24 bytes");
 
 typedef struct {
     uint32_t epoch;
@@ -214,6 +231,8 @@ typedef struct mp_store {
     uint8_t notify_mode[MP_APP_LIMIT];
     mp_reminder_t reminders[MP_REMINDER_SLOTS];
     uint8_t app_data[MP_APP_LIMIT][MP_APP_DATA_BYTES];
+    /* V5: 6-axis dual-BMM150 learned magnetic object fingerprints (144 B). */
+    mp_mag_tag_t mag_tags[MP_MAG_TAG_MAX];
 } mp_store_t;
 
 /* Settings owns byte 0 (eco_on), bytes 1..5 (timezone, mp_tz.h), and bytes 6..15 (privacy).
@@ -268,6 +287,7 @@ static inline uint8_t mp_display_output(const mp_store_t *s, uint8_t pct)
     return mp_eco_on(s) && pct > 30u ? 30u : pct;
 }
 
+bool mp_store_import_v4(mp_store_t *dst, const void *data, size_t bytes);
 bool mp_store_import_v3(mp_store_t *dst, const void *data, size_t bytes);
 int mp_layout_pages(const mp_store_t *s);
 bool mp_app_read(const mp_ctx_t *ctx, mp_app_id_t id, void *value, size_t size);

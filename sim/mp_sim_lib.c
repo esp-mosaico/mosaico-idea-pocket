@@ -198,6 +198,29 @@ void mp_web_set_sensors(float ax, float ay, float az, float heading_deg, float f
     mp_sim_set_accel(ax, ay, az);
     s_shell->sensors.mag_heading_deg = heading_deg;
     s_shell->sensors.mag_field_ut = field_ut;
+    /* Synthesize realistic external delta on top of chassis magnet baseline */
+    float ext = (field_ut > 48.5f) ? (field_ut - 48.5f) : 0.0f;
+    float rad = heading_deg * (3.14159265f / 180.0f);
+    float sx = mp_sinf(rad);
+    float cy = mp_cosf(rad);
+    /* Left sensor (m0) stronger when heading points West (sx < 0); Right (m1) when East (sx > 0) */
+    float g0 = mp_clampf(1.0f - sx * 0.45f, 0.35f, 1.45f);
+    float g1 = mp_clampf(1.0f + sx * 0.45f, 0.35f, 1.45f);
+    float dz = (cy >= 0.0f) ? (ext * 0.65f) : (-ext * 0.65f);
+    s_shell->sensors.mag_valid = true;
+    s_shell->sensors.mag0_valid = true;
+    s_shell->sensors.mag1_valid = true;
+    s_shell->sensors.mag_valid_axes = 0x3Fu;
+    s_shell->sensors.mag_overflow_axes = (ext > 1200.0f) ? 0x07u : 0x00u;
+    s_shell->sensors.mag0_x_ut = 312.0f + sx * ext * g0;
+    s_shell->sensors.mag0_y_ut = -184.0f + cy * ext * g0;
+    s_shell->sensors.mag0_z_ut = 420.0f + dz * g0;
+    s_shell->sensors.mag1_x_ut = -295.0f + sx * ext * g1;
+    s_shell->sensors.mag1_y_ut = 176.0f + cy * ext * g1;
+    s_shell->sensors.mag1_z_ut = 395.0f + dz * g1;
+    s_shell->sensors.mag_x_ut = s_shell->sensors.mag0_x_ut;
+    s_shell->sensors.mag_y_ut = s_shell->sensors.mag0_y_ut;
+    s_shell->sensors.mag_z_ut = s_shell->sensors.mag0_z_ut;
     s_shell->sensors.interact_lux = (uint16_t)mp_clampi(lux, 0, 2000);
 }
 

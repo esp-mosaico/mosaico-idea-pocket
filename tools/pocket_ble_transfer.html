@@ -78,8 +78,8 @@ async function getFile(kind,name){
 }
 async function delFile(kind,name){
   if(!bleCtl||!confirm('确定从设备 NAND 删除 '+name+' ?'))return;
+  $('log').textContent='正在删除 '+name+'...';
   await bleCtl.writeValue(new TextEncoder().encode('DEL '+kind+':'+name));
-  setTimeout(reqList,300);
 }
 function onCtl(ev){
   const txt=new TextDecoder().decode(ev.target.value);
@@ -106,6 +106,9 @@ function onCtl(ev){
       $('prog').style.width='100%';
       $('log').textContent=`接收完成: ${rxName} (${fmtKb(rxTot)}, CRC32 ${j.crc32})`;
       rxBuf=null;
+    }else if(j.deleted){
+      $('log').textContent='已删除 '+j.deleted+'，正在刷新...';
+      reqList();
     }else if(j.err){$('log').textContent='设备返回错误: '+j.err;}
   }catch(_){}
 }

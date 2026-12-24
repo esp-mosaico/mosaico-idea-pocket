@@ -456,6 +456,27 @@ static void render_tab_timer(const mp_ctx_t *ctx, const clock_state_t *st, mp_ca
                  MP_ACTION_PRIMARY, mp_box_hit(clk_timer_toggle, st->press_x, st->press_y));
 }
 
+static int clk_world_work_overlap_at(const mp_store_t *cfg, const clock_state_t *st,
+                                     int local_now_min, int local_off, int offset_min)
+{
+    int base_min = local_now_min + offset_min;
+    int work_cnt = 0;
+    for (int row = 0; row < 5; ++row) {
+        int raw = base_min;
+        if (row > 0) {
+            const world_city_t *c = (row <= 3)
+                ? (cfg ? &k_cities[cfg->world_cities[row - 1] % 12u] : &k_cities[row])
+                : &k_cities[st->extra_city % 12u];
+            raw += (int)c->utc_off_h * 60 - local_off;
+        }
+        int m = raw % 1440;
+        if (m < 0) m += 1440;
+        int h = m / 60;
+        if (h >= 9 && h < 18) ++work_cnt;
+    }
+    return work_cnt;
+}
+
 static void render_tab_world(const mp_ctx_t *ctx, const clock_state_t *st, mp_canvas_t *fb)
 {
     const mp_store_t *cfg = ctx->store;
@@ -466,45 +487,75 @@ static void render_tab_world(const mp_ctx_t *ctx, const clock_state_t *st, mp_ca
 
     uint32_t epoch_s = s ? s->epoch_s : 0u;
     int local_off = mp_tz_current_offset_min(cfg, epoch_s);
-    int local_min = (int)s_hr * 60 + (int)s_min;
+    int local_now_min = (int)s_hr * 60 + (int)s_min;
+    int base_local_min = local_now_min + (int)st->scrub_offset_min;
     char local_city[36];
     char local_off_str[16];
     mp_tz_city_label(cfg, en, local_city, sizeof(local_city));
     mp_tz_format_offset(local_off, local_off_str, sizeof(local_off_str));
 
+    int work_cnt = 0;
     for (int row = 0; row < 5; ++row) {
         const world_city_t *c = NULL;
-        int ch = (int)s_hr;
-        int cm = (int)s_min;
-        int rel_day = 0;
         int diff_min = 0;
+        int raw_min = base_local_min;
         if (row > 0) {
             if (row <= 3) c = cfg ? &k_cities[cfg->world_cities[row - 1] % 12u] : &k_cities[row];
             else c = &k_cities[st->extra_city % 12u];
             diff_min = (int)c->utc_off_h * 60 - local_off;
-            int raw_min = local_min + diff_min;
-            while (raw_min < 0) { raw_min += 1440; --rel_day; }
-            while (raw_min >= 1440) { raw_min -= 1440; ++rel_day; }
-            ch = raw_min / 60;
-            cm = raw_min % 60;
+            raw_min = base_local_min + diff_min;
         }
+        int rel_day = 0;
+        while (raw_min < 0) { raw_min += 1440; --rel_day; }
+        while (raw_min >= 1440) { raw_min -= 1440; ++rel_day; }
+        int ch = raw_min / 60;
+        int cm = raw_min % 60;
 
         bool daytime = (ch >= 6 && ch < 18);
-        int ry = 60 + row * 72;
+        bool work_hr = (ch >= 9 && ch < 18);
+        if (work_hr) ++work_cnt;
+        int ry = WORLD_ROW_Y0 + row * WORLD_ROW_H;
+
+        /* Subtle day/night row atmosphere tint */
+        if (daytime) {
+            mp_gfx_fill_rect_a(fb, 24, ry + 2, 432, WORLD_ROW_H - 4,
+                               mp_rgb565(0x1C2029u), work_hr ? 44u : 24u);
+        }
 
         if (row == 0) {
             /* Quiet #FF4C01 vertical anchor bar on local city row */
-            mp_gfx_fill_rect(fb, 24, ry + 16, 3, 40, MP_C_ORANGE);
+            mp_gfx_fill_rect(fb, 24, ry + 12, 3, 36, MP_C_ORANGE);
+        } else if (work_hr) {
+            /* Subtle emerald business-hours rail */
+            mp_gfx_fill_rect(fb, 24, ry + 16, 2, 28, MP_C_OK);
         }
 
-        /* Mini live analog instrument dial (cx=54, cy=ry+36, r=19) */
-        draw_mini_world_dial(fb, 54, ry + 36, 19, ch, cm, daytime);
+        /* Mini live analog instrument dial (cx=52, cy=ry+30, r=17) */
+        draw_mini_world_dial(fb, 52, ry + 30, 17, ch, cm, daytime);
 
-        /* City name & UTC offset + day/night readout */
-        mp_font_draw_aligned(fb, MP_FONT_BODY, 86, ry + 11, 200, MP_ALIGN_LEFT,
-                             row == 0 ? local_city : (en ? c->en : c->zh),
-                             (row == 0 || daytime) ? CLK_C_INK : MP_C_TEXT_TER, 255u);
+        /* City name + optional compact 昨日/明日 day-shift badge */
+        const char *cname = (row == 0) ? local_city : (en ? c->en : c->zh);
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 82, ry + 5, 178, MP_ALIGN_LEFT,
+                             cname, (row == 0 || daytime) ? CLK_C_INK : MP_C_TEXT_TER, 255u);
+        if (rel_day != 0) {
+            int cw = mp_font_measure(MP_FONT_BODY, cname);
+            int bx = 82 + (cw > 132 ? 132 : cw) + 8;
+            const char *day_s = rel_day > 0 ? (en ? "+1d" : "明日") : (en ? "-1d" : "昨日");
+            int bw = mp_font_measure(MP_FONT_SM, day_s) + 10;
+            if (bx + bw <= 278) {
+                mp_gfx_fill_round_rect(fb, bx, ry + 8, bw, 20, 6, mp_rgb565(0x2D160Bu));
+                mp_gfx_stroke_round_rect(fb, bx, ry + 8, bw, 20, 6, 1, MP_C_ORANGE, 180u);
+                mp_font_draw_aligned(fb, MP_FONT_SM, bx, ry + 7, bw, MP_ALIGN_CENTER,
+                                     day_s, MP_C_ORANGE, 255u);
+            }
+        }
 
+        /* Subline: UTC offset + day/night + work-hours pip */
+        int sub_x = 82;
+        if (work_hr) {
+            mp_gfx_fill_circle(fb, 86.0f, (float)(ry + 43), 3.0f, MP_C_OK, 240u);
+            sub_x = 95;
+        }
         char sub[48];
         if (row == 0) {
             snprintf(sub, sizeof(sub), en ? "%s · Local" : "%s · 本地", local_off_str);
@@ -519,29 +570,98 @@ static void render_tab_world(const mp_ctx_t *ctx, const clock_state_t *st, mp_ca
                 snprintf(diff_str, sizeof(diff_str), "%c%d:%02d",
                          diff_min < 0 ? '-' : '+', mag / 60, mag % 60);
             }
-            if (rel_day != 0) {
-                snprintf(sub, sizeof(sub), "UTC%+d · %s · %s",
-                         (int)c->utc_off_h, diff_str,
-                         rel_day > 0 ? (en ? "+1d" : "明日") : (en ? "-1d" : "昨日"));
-            } else {
-                snprintf(sub, sizeof(sub), "UTC%+d · %s · %s",
-                         (int)c->utc_off_h, diff_str,
-                         daytime ? (en ? "Day" : "白天") : (en ? "Night" : "夜晚"));
-            }
+            snprintf(sub, sizeof(sub), "UTC%+d · %s · %s",
+                     (int)c->utc_off_h, diff_str,
+                     work_hr ? (en ? "Work" : "办公")
+                             : (daytime ? (en ? "Day" : "白天") : (en ? "Night" : "夜晚")));
         }
-        mp_font_draw(fb, MP_FONT_SM, 86, ry + 43, sub,
-                     (row == 0) ? MP_C_ORANGE : CLK_C_QUIET, 255u);
+        mp_font_draw(fb, MP_FONT_SM, sub_x, ry + 34, sub,
+                     (row == 0) ? MP_C_ORANGE : (work_hr ? mp_rgb565(0x7CE6A2u) : CLK_C_QUIET), 255u);
 
         /* Bold tabular HH:MM right-aligned */
         char tm[32];
         snprintf(tm, sizeof(tm), "%02d:%02d", ch, cm);
-        mp_font_draw_aligned(fb, MP_FONT_DISP_48, 268, ry + 9, 184, MP_ALIGN_RIGHT, tm,
+        mp_font_draw_aligned(fb, MP_FONT_DISP_48, 282, ry + 4, 170, MP_ALIGN_RIGHT, tm,
                              (row == 0 || daytime) ? CLK_C_INK : mp_rgb565(0xB2B6C0u), 255u);
 
-        if (row < 4) {
-            mp_gfx_fill_rect(fb, 24, ry + 72, 432, 1, CLK_C_RULE);
-        }
+        mp_gfx_fill_rect(fb, 24, ry + WORLD_ROW_H - 1, 432, 1, CLK_C_RULE);
     }
+
+    /* Braun 24h Time-Travel Scrubber Dock (y=356..424) */
+    char ov_buf[40];
+    if (work_cnt >= 2) {
+        mp_gfx_fill_circle(fb, 30.0f, 372.0f, 3.8f, MP_C_OK, 255u);
+        snprintf(ov_buf, sizeof(ov_buf), en ? "Work Overlap %d/5" : "办公重叠 %d/5", work_cnt);
+        mp_font_draw(fb, MP_FONT_SM, 40, 362, ov_buf, MP_C_OK, 255u);
+    } else {
+        mp_gfx_stroke_circle(fb, 30.0f, 372.0f, 3.5f, 1.4f, CLK_C_QUIET, 220u);
+        snprintf(ov_buf, sizeof(ov_buf), "%s",
+                 en ? "Drag ±12h Timeline" : "拖动 ±12h 预览时差");
+        mp_font_draw(fb, MP_FONT_SM, 40, 362, ov_buf, CLK_C_QUIET, 255u);
+    }
+
+    /* Orange +4.5h · 回此刻 reset pill when offset != 0 */
+    if (st->scrub_offset_min != 0) {
+        int abs_m = st->scrub_offset_min < 0 ? -st->scrub_offset_min : st->scrub_offset_min;
+        char sign = st->scrub_offset_min < 0 ? '-' : '+';
+        char pill_s[36];
+        if ((abs_m % 60) != 0) {
+            snprintf(pill_s, sizeof(pill_s), "%c%d.5h · %s", sign, abs_m / 60,
+                     en ? "Now" : "回此刻");
+        } else {
+            snprintf(pill_s, sizeof(pill_s), "%c%dh · %s", sign, abs_m / 60,
+                     en ? "Now" : "回此刻");
+        }
+        int pw = mp_clampi(mp_font_measure(MP_FONT_SM, pill_s) + 22, 128, clk_world_reset.w);
+        int px = clk_world_reset.x + clk_world_reset.w - pw;
+        mp_gfx_fill_round_rect(fb, px, clk_world_reset.y, pw, clk_world_reset.h, 15, MP_C_ORANGE);
+        mp_font_draw_aligned(fb, MP_FONT_SM, px, clk_world_reset.y + 5, pw, MP_ALIGN_CENTER,
+                             pill_s, MP_C_BG, 255u);
+    } else {
+        mp_font_draw_aligned(fb, MP_FONT_SM, 320, 362, 132, MP_ALIGN_RIGHT,
+                             en ? "LIVE NOW" : "当前时刻", CLK_C_SEC, 255u);
+    }
+
+    /* Tactile Braun 24h Graduated Ruler Track (x=32..448, y=404) */
+    mp_gfx_fill_round_rect(fb, WORLD_RULER_X0, WORLD_RULER_Y - 1, WORLD_RULER_W, 3, 1, CLK_C_RULE);
+
+    int center_x = WORLD_RULER_X0 + WORLD_RULER_W / 2;
+    int sx = WORLD_RULER_X0 + ((int)(st->scrub_offset_min + 720) * WORLD_RULER_W) / 1440;
+    sx = mp_clampi(sx, WORLD_RULER_X0, WORLD_RULER_X1);
+
+    /* Work-hours overlap emerald tick accents + 25 graduated hour notches */
+    for (int h = -12; h <= 12; ++h) {
+        int tx = WORLD_RULER_X0 + ((h + 12) * WORLD_RULER_W) / 24;
+        bool major = (h == -12 || h == -6 || h == 0 || h == 6 || h == 12);
+        int ov = clk_world_work_overlap_at(cfg, st, local_now_min, local_off, h * 60);
+        int th = major ? 12 : 7;
+        uint16_t tc = (h == 0) ? CLK_C_INK
+            : ((ov >= 3) ? MP_C_OK : (major ? CLK_C_SEC : CLK_C_MUTED));
+        mp_gfx_vline(fb, tx, WORLD_RULER_Y - th / 2, th, tc, (ov >= 3 || major) ? 235u : 150u);
+    }
+
+    /* Orange active displacement bar from 0 to current scrub position */
+    if (sx != center_x) {
+        int bx0 = (sx < center_x) ? sx : center_x;
+        int bw = (sx < center_x) ? (center_x - sx) : (sx - center_x);
+        mp_gfx_fill_rect(fb, bx0, WORLD_RULER_Y - 1, bw, 3, MP_C_ORANGE);
+    }
+
+    /* Crisp #FF4C01 Braun sliding scrub cursor needle + tactile thumb pip */
+    mp_gfx_fill_tri(fb, (float)sx, (float)(WORLD_RULER_Y - 5),
+                    (float)(sx - 5), (float)(WORLD_RULER_Y - 12),
+                    (float)(sx + 5), (float)(WORLD_RULER_Y - 12),
+                    MP_C_ORANGE, 255u);
+    mp_gfx_fill_circle(fb, (float)sx, (float)WORLD_RULER_Y,
+                       st->world_scrubbing ? 7.0f : 5.5f, MP_C_ORANGE, 255u);
+    mp_gfx_fill_circle(fb, (float)sx, (float)WORLD_RULER_Y, 2.2f, MP_C_WHITE, 255u);
+
+    /* Micro scale endpoints */
+    mp_font_draw(fb, MP_FONT_SM, WORLD_RULER_X0, WORLD_RULER_Y + 7, "-12h", CLK_C_QUIET, 175u);
+    mp_font_draw_aligned(fb, MP_FONT_SM, WORLD_RULER_X0, WORLD_RULER_Y + 7, WORLD_RULER_W,
+                         MP_ALIGN_CENTER, "0", CLK_C_QUIET, 175u);
+    mp_font_draw_aligned(fb, MP_FONT_SM, WORLD_RULER_X0, WORLD_RULER_Y + 7, WORLD_RULER_W,
+                         MP_ALIGN_RIGHT, "+12h", CLK_C_QUIET, 175u);
 }
 
 enum clock_damage { CLOCK_FULL, CLOCK_UNCHANGED, CLOCK_SECONDS, CLOCK_DIAL, CLOCK_TIP };
@@ -574,9 +694,11 @@ static enum clock_damage clock_damage(const mp_ctx_t *ctx, clock_state_t *st, bo
     if (st->tab == 3) {
         const clock_world_key_t key = {
             (int16_t)mp_tz_current_offset_min(cfg, s->epoch_s),
+            st->scrub_offset_min,
             s->hour, s->minute,
             {cfg->world_cities[0], cfg->world_cities[1], cfg->world_cities[2]},
-            st->extra_city, mp_tz_get_index(cfg), 0u
+            st->extra_city, mp_tz_get_index(cfg),
+            st->world_scrubbing ? 1u : 0u
         };
         same = same && !memcmp(&st->painted.world, &key, sizeof(key));
         st->painted.world = key;

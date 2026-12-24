@@ -45,8 +45,6 @@ static uint8_t s_cam_scene = 0u;
 static sim_photo_t *s_photos = NULL;
 static int s_photo_count = 0;
 static uint32_t s_interact_leds[6];
-static uint16_t s_last_ir_addr = 0;
-static uint16_t s_last_ir_cmd = 0;
 static bool s_cam_mcp_held = false;
 
 void mp_sim_camera_set_scene(uint8_t scene)
@@ -144,6 +142,20 @@ void mp_hw_init(mp_shell_t *sh)
         sh->sensors.mag_valid = true;
         sh->sensors.mag_heading_deg = 42.0f;
         sh->sensors.mag_field_ut = 48.5f;
+        /* Realistic dual BMM150 baseline reflecting 4 onboard chassis magnets */
+        sh->sensors.mag0_valid = true;
+        sh->sensors.mag1_valid = true;
+        sh->sensors.mag_valid_axes = 0x3Fu;
+        sh->sensors.mag_overflow_axes = 0x00u;
+        sh->sensors.mag0_x_ut = 312.0f;
+        sh->sensors.mag0_y_ut = -184.0f;
+        sh->sensors.mag0_z_ut = 420.0f;
+        sh->sensors.mag1_x_ut = -295.0f;
+        sh->sensors.mag1_y_ut = 176.0f;
+        sh->sensors.mag1_z_ut = 395.0f;
+        sh->sensors.mag_x_ut = sh->sensors.mag0_x_ut;
+        sh->sensors.mag_y_ut = sh->sensors.mag0_y_ut;
+        sh->sensors.mag_z_ut = sh->sensors.mag0_z_ut;
         sh->sensors.imu_valid = true;
         sh->sensors.raw_ax_g = 0.0f;
         sh->sensors.raw_ay_g = 0.0f;
@@ -190,10 +202,6 @@ void mp_hw_deinit(void)
 void mp_hw_poll_sensors(mp_shell_t *sh, uint32_t now_ms)
 {
     if (!sh) return;
-    if (mp_media_take_echo_change() && sh->store) {
-        mp_storage_echo_sync_store(sh->store);
-        if (sh->ctx.request_save) sh->ctx.request_save(&sh->ctx);
-    }
     if (mp_tz_net_tick(sh, now_ms)) {
         sh->dirty = true;
         if (sh->ctx.request_save) sh->ctx.request_save(&sh->ctx);
@@ -215,6 +223,25 @@ void mp_hw_poll_sensors(mp_shell_t *sh, uint32_t now_ms)
     sh->sensors.second = (uint8_t)lt.tm_sec;
     sh->sensors.epoch_s = (uint32_t)t;
     sh->sensors.time_synced = true;
+
+    uint8_t imp_mask = mp_media_take_echo_import_mask();
+    if (imp_mask != 0u) {
+        for (int i = 0; i < MP_ECHO_SLOTS; ++i) {
+            if (imp_mask & (uint8_t)(1u << i)) {
+                mp_audio_echo_delete(&sh->audio, i);
+                if (sh->store) {
+                    sh->store->echo_slots[i].hour = sh->sensors.hour % 24u;
+                    sh->store->echo_slots[i].minute = sh->sensors.minute % 60u;
+                    sh->store->echo_slots[i].pitch_mode = 0u;
+                    sh->store->echo_slots[i].repeat_daily = 0u;
+                }
+            }
+        }
+        if (sh->store) {
+            mp_storage_echo_sync_store(sh->store);
+            if (sh->ctx.request_save) sh->ctx.request_save(&sh->ctx);
+        }
+    }
 
     /* Seed raw accel/keys/joystick into logical fields (mp_shell_tick applies screen_rot) */
     if (sh->sensors.raw_ax_g == 0.0f && sh->sensors.raw_ay_g == 0.0f && sh->sensors.raw_az_g == 0.0f &&
@@ -244,6 +271,12 @@ void mp_hw_set_camera_wanted(bool want)
     (void)want;
 }
 
+uint32_t mp_hw_current_epoch_s(void)
+{
+    time_t t = time(NULL);
+    return (t > 0) ? (uint32_t)t : 0u;
+}
+
 bool mosaico_rt_setup_open(mosaico_setup_page_t page) { (void)page; return true; }
 bool mosaico_rt_voice_start_handsfree(void) { return true; }
 bool mosaico_rt_voice_overlay_active(void) { return false; }
@@ -266,8 +299,8 @@ void mp_hw_set_interact_leds(mp_ctx_t *ctx, const uint32_t rgb6[6])
 void mp_hw_send_ir_nec(mp_ctx_t *ctx, uint16_t addr, uint16_t cmd)
 {
     (void)ctx;
-    s_last_ir_addr = addr;
-    s_last_ir_cmd = cmd;
+    (void)addr;
+    (void)cmd;
 }
 
 static inline void sim_put_px(int x, int y, uint16_t col)
@@ -536,6 +569,24 @@ bool mp_hw_camera_grab(mp_ctx_t *ctx, const uint16_t **out_rgb565, int *out_w, i
     return true;
 }
 
+bool mp_hw_camera_copy_latest(mp_ctx_t *ctx, uint16_t *dst_rgb565, size_t cap_pixels,
+                              int *out_w, int *out_h, uint32_t *out_seq)
+{
+    if (!ctx || !dst_rgb565 || cap_pixels == 0u) return false;
+    const uint16_t *frame = NULL;
+    int w = 0, h = 0;
+    uint32_t seq = 0u;
+    bool ok = ctx->camera_grab_frame
+        ? ctx->camera_grab_frame(ctx, &frame, &w, &h, &seq)
+        : mp_hw_camera_grab(ctx, &frame, &w, &h, &seq);
+    if (!ok || !frame || w <= 0 || h <= 0 || (size_t)w * (size_t)h > cap_pixels) return false;
+    memcpy(dst_rgb565, frame, (size_t)w * (size_t)h * sizeof(uint16_t));
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    if (out_seq) *out_seq = seq;
+    return true;
+}
+
 bool mp_hw_camera_is_uniform(const uint16_t *rgb565, int w, int h)
 {
     if (!rgb565 || w <= 2 || h <= 2) return true;
@@ -690,7 +741,7 @@ bool mp_hw_photo_delete(int index)
 bool mp_hw_echo_save(mp_audio_t *a, int slot)
 {
     if (!a || slot < 0 || slot >= MP_ECHO_SLOTS) return false;
-    if (!mp_storage_is_mounted()) return true;
+    if (!mp_storage_is_mounted()) return false;
     uint32_t max_n = (a->rec_cap_samples > 0u) ? a->rec_cap_samples : (MP_AUDIO_RATE * 10u);
     int16_t *tmp = (int16_t *)calloc(max_n, sizeof(int16_t));
     if (!tmp) return false;

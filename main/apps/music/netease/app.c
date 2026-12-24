@@ -13,6 +13,9 @@
 
 #define NCM_TWO_PI_F 6.28318531f
 
+/* Suppress post-volume-drag synthetic swipe without expanding header state. */
+static bool s_suppress_swipe;
+
 static int list_max_scroll(const ncm_state_t *st)
 {
     int content_h = st->list_tracks
@@ -84,6 +87,7 @@ static void switch_tab(mp_ctx_t *ctx, ncm_state_t *st, ncm_tab_t next)
     st->swipe_dx = 0.0f;
     st->vol_mode = false;
     st->vol_dragging = false;
+    s_suppress_swipe = false;
     clear_press(st);
     if (next == NCM_TAB_LOGIN && !st->snap.logged_in) {
         mp_netease_net_qr_start();
@@ -264,6 +268,7 @@ static void ncm_enter(mp_ctx_t *ctx, void *state, uint8_t initial_tab)
 {
     ncm_state_t *st = (ncm_state_t *)state;
     memset(st, 0, sizeof(*st));
+    s_suppress_swipe = false;
     clear_press(st);
     (void)ncm_vinyl_assets_ensure(&st->assets);
     mp_netease_net_init(ctx ? ctx->audio : NULL);
@@ -297,6 +302,7 @@ static void ncm_exit(mp_ctx_t *ctx, void *state)
         ncm_vinyl_assets_release(&st->assets);
     }
     mp_netease_net_qr_stop();
+    s_suppress_swipe = false;
     ncm_service_sync_bg(ctx);
 }
 
@@ -588,6 +594,7 @@ static void ncm_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         st->moved = false;
         st->drag_scrolled = false;
         st->vol_dragging = false;
+        s_suppress_swipe = false;
         st->drag_sx = ev->x;
         st->drag_sy = ev->y;
         st->drag_base = st->scroll_y;
@@ -646,28 +653,33 @@ static void ncm_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         }
         st->dragging = false;
         st->pressed_id = NCM_HIT_NONE;
+        if (was_vol) {
+            s_suppress_swipe = true;
+        }
+        if (ev->type == MP_INP_CANCEL || was_vol) {
+            st->drag_scrolled = false;
+            st->scroll_motion.speed = 0;
+        }
         if (ev->type == MP_INP_CANCEL || was_vol || st->moved) {
             st->moved = false;
-            st->drag_scrolled = false;
             st->press_start_id = NCM_HIT_NONE;
-            st->scroll_motion.speed = 0;
         }
         return;
     }
-    if (ev->type == MP_INP_SWIPE_LEFT && st->tab == NCM_TAB_PLAYER) {
-        st->auto_play_on_load = false;
-        st->swipe_dx = -30.0f;
-        mp_netease_net_next();
-        ncm_service_sync_bg(ctx);
-        mp_shell_feedback(ctx);
-        return;
-    }
-    if (ev->type == MP_INP_SWIPE_RIGHT && st->tab == NCM_TAB_PLAYER) {
-        st->auto_play_on_load = false;
-        st->swipe_dx = 30.0f;
-        mp_netease_net_prev();
-        ncm_service_sync_bg(ctx);
-        mp_shell_feedback(ctx);
+    if (ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT) {
+        if (s_suppress_swipe) {
+            s_suppress_swipe = false;
+            return;
+        }
+        if (st->tab == NCM_TAB_PLAYER && st->drag_sy < NCM_VRAIL_Y0) {
+            bool is_left = (ev->type == MP_INP_SWIPE_LEFT);
+            st->auto_play_on_load = false;
+            st->swipe_dx = is_left ? -30.0f : 30.0f;
+            if (is_left) mp_netease_net_next();
+            else mp_netease_net_prev();
+            ncm_service_sync_bg(ctx);
+            mp_shell_feedback(ctx);
+        }
         return;
     }
     if (ev->type == MP_INP_SWIPE_UP && st->tab == NCM_TAB_LIST) {
@@ -686,6 +698,7 @@ static void ncm_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     }
     if (ev->type == MP_INP_TAP || ev->type == MP_INP_DOUBLE_TAP) {
         st->drag_scrolled = false;
+        s_suppress_swipe = false;
         (void)handle_tap(ctx, st, ev->x, ev->y, now_ms);
     }
 }

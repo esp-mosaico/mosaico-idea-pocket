@@ -247,6 +247,55 @@ static size_t obj_get_num_array(const char *obj, const char *obj_end, const char
     return count;
 }
 
+static bool wx_coords_valid(float lat, float lon)
+{
+    return isfinite(lat) && isfinite(lon) &&
+           lat >= -90.0f && lat <= 90.0f &&
+           lon >= -180.0f && lon <= 180.0f;
+}
+
+static bool wx_coords_differ(float lat_a, float lon_a, float lat_b, float lon_b)
+{
+    if (fabsf(lat_a - lat_b) > 0.05f) return true;
+    float dlon = fabsf(lon_a - lon_b);
+    if (dlon > 180.0f) dlon = 360.0f - dlon;
+    return dlon > 0.05f;
+}
+
+bool mp_weather_format_forecast_url(float lat, float lon, char *out, size_t cap)
+{
+    if (!out || cap == 0u) return false;
+    out[0] = '\0';
+    if (!wx_coords_valid(lat, lon)) return false;
+    int n = snprintf(out, cap,
+        "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+        "&current=temperature_2m,apparent_temperature,relative_humidity_2m,"
+        "is_day,weather_code,wind_speed_10m,cloud_cover"
+        "&hourly=temperature_2m,weather_code,is_day,uv_index&forecast_hours=13&timezone=auto",
+        (double)lat, (double)lon);
+    if (n <= 0 || (size_t)n >= cap) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+bool mp_weather_format_aqi_url(float lat, float lon, char *out, size_t cap)
+{
+    if (!out || cap == 0u) return false;
+    out[0] = '\0';
+    if (!wx_coords_valid(lat, lon)) return false;
+    int n = snprintf(out, cap,
+        "https://air-quality-api.open-meteo.com/v1/air-quality"
+        "?latitude=%.4f&longitude=%.4f&current=us_aqi,uv_index",
+        (double)lat, (double)lon);
+    if (n <= 0 || (size_t)n >= cap) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
 static int8_t clamp_temp_i8(double v)
 {
     long r = lround(v);
@@ -272,6 +321,17 @@ bool mp_weather_parse_forecast(const char *json, size_t len, mp_wx_sample_t *out
     s.temp_c = clamp_temp_i8(temp);
 
     double v = 0.0;
+    if (obj_get_num(json, end, "elevation", &v) && v >= -12000.0 && v <= 12000.0) {
+        long el = lround(v);
+        if (el < -32768) el = -32768;
+        if (el > 32767) el = 32767;
+        s.elevation_m = (int16_t)el;
+        s.has_elevation = true;
+    }
+    if (obj_get_num(json, end, "utc_offset_seconds", &v) && v >= -60000.0 && v <= 60000.0) {
+        s.utc_offset_s = (int32_t)lround(v);
+        s.has_utc_offset = true;
+    }
     s.feels_c = obj_get_num(cur, cur_end, "apparent_temperature", &v) ? clamp_temp_i8(v) : s.temp_c;
     if (obj_get_num(cur, cur_end, "relative_humidity_2m", &v)) {
         long h = lround(v);
@@ -283,6 +343,11 @@ bool mp_weather_parse_forecast(const char *json, size_t len, mp_wx_sample_t *out
     }
     if (obj_get_num(cur, cur_end, "wind_speed_10m", &v)) {
         s.wind_lvl = mp_wx_wind_kmh_to_beaufort((float)v);
+        if (v >= 0.0) {
+            long wk = lround(v);
+            if (wk > 255) wk = 255;
+            s.wind_kmh = (uint8_t)wk;
+        }
     }
     if (obj_get_num(cur, cur_end, "cloud_cover", &v) && v >= 0.0 && v <= 100.0) {
         s.cloud_pct = (uint8_t)lround(v);
@@ -371,7 +436,9 @@ static bool wx_has_snap(void) { return true; }
 static bool wx_ensure_snap(void) { return true; }
 #endif
 static uint32_t s_last_try_ms[MP_WX_MAX_SLOTS];
+static uint32_t s_req_seq[MP_WX_MAX_SLOTS];
 static uint8_t s_pending_mask = 0u;
+static bool s_req_has_coords[MP_WX_MAX_SLOTS];
 static float s_req_lat[MP_WX_MAX_SLOTS];
 static float s_req_lon[MP_WX_MAX_SLOTS];
 static bool s_worker_running = false;
@@ -562,11 +629,17 @@ static void wx_run_worker(void)
         wx_lock();
         s_worker_gen = atomic_load_explicit(&s_gen, memory_order_acquire);
         int pick = -1;
-        for (int i = 0; i < (int)MP_WX_MAX_SLOTS; ++i) {
-            if ((s_pending_mask & (uint8_t)(1u << i)) != 0u) {
-                pick = i;
-                s_pending_mask &= (uint8_t)~(1u << i);
-                break;
+        /* Prioritize user-picked globe coordinate over background preset refreshes. */
+        if ((s_pending_mask & (uint8_t)(1u << MP_WX_SLOT_PICK)) != 0u) {
+            pick = (int)MP_WX_SLOT_PICK;
+            s_pending_mask &= (uint8_t)~(1u << MP_WX_SLOT_PICK);
+        } else {
+            for (int i = 0; i < (int)MP_WX_MAX_SLOTS; ++i) {
+                if ((s_pending_mask & (uint8_t)(1u << i)) != 0u) {
+                    pick = i;
+                    s_pending_mask &= (uint8_t)~(1u << i);
+                    break;
+                }
             }
         }
         if (pick < 0 || !rx) {
@@ -585,51 +658,54 @@ static void wx_run_worker(void)
         }
         float lat = s_req_lat[pick];
         float lon = s_req_lon[pick];
+        uint32_t my_seq = s_req_seq[pick];
         wx_unlock();
 
-        int un = snprintf(url, sizeof(url),
-            "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-            "&current=temperature_2m,apparent_temperature,relative_humidity_2m,"
-            "is_day,weather_code,wind_speed_10m,cloud_cover"
-            "&hourly=temperature_2m,weather_code,is_day,uv_index&forecast_hours=13&timezone=GMT",
-            (double)lat, (double)lon);
         mp_wx_sample_t sample;
         memset(&sample, 0, sizeof(sample));
         bool ok = false;
-        if (un > 0 && (size_t)un < sizeof(url) && !wx_cancelled()) {
+        if (mp_weather_format_forecast_url(lat, lon, url, sizeof(url)) && !wx_cancelled()) {
             size_t n = wx_fetch(url, rx, WX_RX_CAP);
             if (n > 0u && !wx_cancelled()) {
                 ok = mp_weather_parse_forecast(rx, n, &sample);
             }
         }
-        if (ok && !wx_cancelled()) {
-            un = snprintf(url, sizeof(url),
-                "https://air-quality-api.open-meteo.com/v1/air-quality"
-                "?latitude=%.4f&longitude=%.4f&current=us_aqi,uv_index",
-                (double)lat, (double)lon);
-            if (un > 0 && (size_t)un < sizeof(url)) {
-                size_t n = wx_fetch(url, rx, WX_RX_CAP);
-                if (n > 0u && !wx_cancelled()) {
-                    (void)mp_weather_parse_aqi(rx, n, &sample);
-                }
-            }
+        if (ok) {
             sample.lat = lat;
             sample.lon = lon;
             sample.updated_ms = wx_now_ms();
         }
 
+        /* Stage 1 commit: immediately publish forecast/error if request seq still matches. */
+        bool fetch_aqi = false;
         wx_lock();
-        if (!wx_cancelled()) {
+        if (!wx_cancelled() && s_req_seq[pick] == my_seq) {
             if (ok) {
                 s_snap.slots[pick] = sample;
                 s_snap.state[pick] = MP_WX_NET_LIVE;
+                s_last_try_ms[pick] = sample.updated_ms;
+                fetch_aqi = true;
             } else {
                 s_snap.state[pick] = s_snap.slots[pick].valid ? MP_WX_NET_STALE : MP_WX_NET_ERROR;
+                s_last_try_ms[pick] = wx_now_ms();
             }
-            s_last_try_ms[pick] = wx_now_ms();
             s_snap.seq++;
         }
         wx_unlock();
+
+        /* Stage 2 commit: fetch AQI/UV only while request seq remains current. */
+        if (fetch_aqi && !wx_cancelled() &&
+            mp_weather_format_aqi_url(lat, lon, url, sizeof(url))) {
+            size_t n = wx_fetch(url, rx, WX_RX_CAP);
+            if (n > 0u && !wx_cancelled() && mp_weather_parse_aqi(rx, n, &sample)) {
+                wx_lock();
+                if (!wx_cancelled() && s_req_seq[pick] == my_seq) {
+                    s_snap.slots[pick] = sample;
+                    s_snap.seq++;
+                }
+                wx_unlock();
+            }
+        }
     }
 
     free(rx);
@@ -656,6 +732,10 @@ void mp_weather_net_init(void)
     wx_lock();
     if (wx_has_snap()) memset(&s_snap, 0, sizeof(s_snap));
     memset(s_last_try_ms, 0, sizeof(s_last_try_ms));
+    memset(s_req_seq, 0, sizeof(s_req_seq));
+    memset(s_req_has_coords, 0, sizeof(s_req_has_coords));
+    memset(s_req_lat, 0, sizeof(s_req_lat));
+    memset(s_req_lon, 0, sizeof(s_req_lon));
     s_pending_mask = 0u;
     wx_unlock();
 }
@@ -668,6 +748,7 @@ void mp_weather_net_stop(void)
     if (wx_has_snap()) {
         for (uint8_t i = 0u; i < MP_WX_MAX_SLOTS; ++i) {
             if (s_snap.state[i] == MP_WX_NET_LOADING) {
+                s_req_seq[i]++;
                 s_snap.state[i] = s_snap.slots[i].valid ? MP_WX_NET_STALE : MP_WX_NET_IDLE;
                 s_last_try_ms[i] = 0u;
             }
@@ -679,8 +760,7 @@ void mp_weather_net_stop(void)
 
 bool mp_weather_net_request(uint8_t slot, float lat, float lon, bool wifi_online, bool force)
 {
-    if (slot >= MP_WX_MAX_SLOTS) return false;
-    if (!(lat >= -90.0f && lat <= 90.0f && lon >= -180.0f && lon <= 180.0f)) return false;
+    if (slot >= MP_WX_MAX_SLOTS || !wx_coords_valid(lat, lon)) return false;
 
     uint32_t now = wx_now_ms();
 #ifdef ESP_PLATFORM
@@ -695,14 +775,22 @@ bool mp_weather_net_request(uint8_t slot, float lat, float lon, bool wifi_online
         return false;
     }
     mp_wx_sample_t *cur = &s_snap.slots[slot];
-    bool moved = cur->valid && (fabsf(cur->lat - lat) > 0.05f || fabsf(cur->lon - lon) > 0.05f);
-    if (moved) {
+    bool cached_moved = cur->valid && wx_coords_differ(cur->lat, cur->lon, lat, lon);
+    bool req_moved = s_req_has_coords[slot] && wx_coords_differ(s_req_lat[slot], s_req_lon[slot], lat, lon);
+    if (cached_moved || req_moved) {
         memset(cur, 0, sizeof(*cur));
         s_last_try_ms[slot] = 0u;
+        s_pending_mask &= (uint8_t)~(1u << slot);
+        s_req_seq[slot]++;
+        s_req_has_coords[slot] = false;
         s_snap.state[slot] = MP_WX_NET_IDLE;
+        s_snap.seq++;
     }
 
     if (!online) {
+        s_req_lat[slot] = lat;
+        s_req_lon[slot] = lon;
+        s_req_has_coords[slot] = true;
         mp_wx_net_state_t ns = cur->valid ? MP_WX_NET_STALE : MP_WX_NET_OFFLINE;
         if (s_snap.state[slot] != ns) {
             s_snap.state[slot] = ns;
@@ -734,6 +822,8 @@ bool mp_weather_net_request(uint8_t slot, float lat, float lon, bool wifi_online
 
     s_req_lat[slot] = lat;
     s_req_lon[slot] = lon;
+    s_req_has_coords[slot] = true;
+    uint32_t queued_seq = ++s_req_seq[slot];
     s_pending_mask |= (uint8_t)(1u << slot);
     s_snap.state[slot] = MP_WX_NET_LOADING;
     s_last_try_ms[slot] = now;
@@ -759,9 +849,11 @@ bool mp_weather_net_request(uint8_t slot, float lat, float lon, bool wifi_online
         if (!spawned) {
             wx_lock();
             s_worker_running = false;
-            s_pending_mask &= (uint8_t)~(1u << slot);
-            s_snap.state[slot] = s_snap.slots[slot].valid ? MP_WX_NET_STALE : MP_WX_NET_ERROR;
-            s_snap.seq++;
+            if (s_req_seq[slot] == queued_seq) {
+                s_pending_mask &= (uint8_t)~(1u << slot);
+                s_snap.state[slot] = s_snap.slots[slot].valid ? MP_WX_NET_STALE : MP_WX_NET_ERROR;
+                s_snap.seq++;
+            }
             wx_unlock();
         }
         return spawned;

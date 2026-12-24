@@ -441,7 +441,7 @@ static void lt_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         }
     }
 
-    if (ev->type == MP_INP_UP) {
+    if (ev->type == MP_INP_UP || ev->type == MP_INP_CANCEL) {
         st->dragging = false;
         st->drag_on_strip = false;
         st->drag_accum_y = 0;
@@ -450,7 +450,8 @@ static void lt_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
 
     /* The shell emits a final swipe even when MOVE already adjusted the light. */
     if (st->adjusted && (ev->type == MP_INP_SWIPE_UP || ev->type == MP_INP_SWIPE_DOWN ||
-        (st->mode == 0u && (ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT)))) return;
+        ((st->mode == 0u || st->mode == 2u) &&
+         (ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT)))) return;
 
     /* Fallback swipe handling for hardware touch drivers without intermediate MOVE */
     if (st->mode == 0u) {

@@ -123,11 +123,11 @@ bool mp_photo_save_start(mp_ctx_t *ctx, const uint16_t *pixels, int w, int h,
                          bool mirror, bool sentry)
 {
     if (job.next || !ctx || !pixels || w < 1 || h < 1 || w > 240 || h > 180) return false;
-    uint32_t epoch = ctx->sensors ? ctx->sensors->epoch_s : 0;
+    uint32_t epoch = (ctx->sensors && ctx->sensors->epoch_s) ? ctx->sensors->epoch_s : mp_hw_current_epoch_s();
     if (!mp_storage_is_mounted()) {
-        /* The RAM-only gallery is UI-owned and performs no file I/O. */
+        /* The RAM-only gallery is UI-owned and performs no file I/O unless async NAND mount finishes. */
         if (!mp_hw_camera_save_ex(ctx, pixels, w, h, mirror, sentry, NULL, 0)) return false;
-        report(ctx, true, sentry, epoch, false);
+        report(ctx, true, sentry, epoch, mp_storage_is_mounted());
         return true;
     }
     size_t bytes = (size_t)w * h * sizeof(*pixels);
@@ -160,7 +160,8 @@ static void finish_writer(mp_ctx_t *ctx)
 #ifndef ESP_PLATFORM
     pthread_join(job.thread, NULL);
 #endif
-    if (ctx) report(ctx, atomic_load(&job.status) == PHOTO_SAVED, job.active->sentry, job.active->epoch, true);
+    if (ctx) report(ctx, atomic_load(&job.status) == PHOTO_SAVED, job.active->sentry, job.active->epoch,
+                    mp_storage_is_mounted());
     free(job.active);
     job.active = NULL;
     if (job.next) {

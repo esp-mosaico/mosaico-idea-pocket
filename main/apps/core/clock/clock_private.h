@@ -31,11 +31,17 @@ typedef struct {
 
 typedef struct {
     int16_t tz_off_min;
-    uint8_t hour, minute, cities[3], extra, tz_idx, pad;
+    int16_t scrub_offset_min;
+    uint8_t hour, minute, cities[3], extra, tz_idx, scrub_active;
 } clock_world_key_t;
+
+_Static_assert(sizeof(clock_world_key_t) == 12u, "clock_world_key_t has no hidden padding");
 
 typedef struct {
     int16_t press_x, press_y, drag_last_y, drag_accum;
+    int16_t scrub_offset_min; /* World clock ±12h time-travel offset (-720..+720, 30m steps) */
+    int16_t scrub_start_off;
+    int16_t scrub_start_x;
     uint8_t tab;            /* 0=Alarm, 1=Stopwatch, 2=Timer, 3=World */
     uint8_t sel_alarm;      /* 0 or 1 (maps to cfg->alarms[0..1]) */
     uint8_t timer_set_min;  /* 1..60, also the previous rotary dial step */
@@ -44,6 +50,7 @@ typedef struct {
     int8_t flash_hr_dir, flash_min_dir;
     int8_t drag_plate;      /* -1=none, 0=hour, 1=minute */
     bool drag_moved, dial_dragging;
+    bool world_scrubbing, world_scrub_moved, world_scrub_direct;
     uint8_t extra_city;
     uint8_t painted_tab, painted_sec;
     bool painted_en;
@@ -95,6 +102,17 @@ static const mp_box_t clk_sw_toggle = {320, 364, 136, 60};
 static const mp_box_t clk_timer_reset = {24, 360, 152, 64};
 static const mp_box_t clk_timer_toggle = {188, 360, 268, 64};
 static const mp_box_t clk_presets = {24, 296, 432, 54};
+
+/* World Clock 5-row table + Braun 24h Time-Travel Scrubber geometry */
+#define WORLD_ROW_Y0        54
+#define WORLD_ROW_H         60
+#define WORLD_SCRUB_Y0      358
+#define WORLD_RULER_X0      32
+#define WORLD_RULER_X1      448
+#define WORLD_RULER_W       (WORLD_RULER_X1 - WORLD_RULER_X0)
+#define WORLD_RULER_Y       404
+
+static const mp_box_t clk_world_reset = {264, 357, 192, 30};
 
 static inline mp_box_t clk_alarm_row(int index)
 {

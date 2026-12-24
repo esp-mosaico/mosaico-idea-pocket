@@ -2,29 +2,32 @@
 /**
  * Page 2 Slot 2: 3D Weather Earth Globe (天气地球)
  *  - Hero 3D orthographic rotating Earth sphere on pure #000000 OLED space
- *    with deep-space starfield, NASA Blue Marble 320x160 bilinear surface,
- *    dynamic solar day/night terminator with twilight blush & warm amber
- *    metropolitan city-light constellations on night-side land, procedural
- *    2-layer drifting cloud wisps (zero per-pixel sinf), cyan-blue Fresnel
- *    atmospheric limb scatter & soft outer halo, and glowing #FF4C01 orange
- *    city beacon pins with concentric radar pulse rings.
- *  - Silky 2-axis touch drag with smooth rotational inertia, 2x Focus zoom
- *    (R=148px <-> R=200px), and 6 real global cities with smooth auto-slew
- *    (Shanghai, Beijing, Shenzhen, Tokyo, New York, London).
- *  - Zero-clutter pure-OLED telemetry: slim top coordinate & weather header,
- *    swappable live telemetry (MP_FONT_DISP_48 temp + 2x2 tabular readout) /
- *    5-hour forecast temperature curve, and R60-safe flat bottom hardware bar.
+ *    with deep-space starfield, NASA Blue Marble 320x160 bilinear surface
+ *    with sub-texel coastline sharpening at high zoom, dynamic solar day/night
+ *    terminator with twilight blush & de-blocked warm amber metropolitan
+ *    city-light constellations, adaptive frustum-culled lat/lon graticule,
+ *    procedural 2-layer drifting cloud wisps, cyan-blue Fresnel atmospheric
+ *    limb scatter & soft outer halo, and glowing city/pick beacons.
+ *  - Continuous 1.0x..3.5x smooth zoom via two-finger pinch (with haptic
+ *    detents), right-edge floating zoom rail, double-tap zoom+slew, or bottom
+ *    bar zoom cycle; silky latitude-compensated 2-axis touch drag with inertia.
+ *  - Tap ANY point on the 3D Earth (320ms deferred single-tap) to resolve an
+ *    offline place label immediately and query live Open-Meteo weather/AQI.
+ *  - Expandable 12h Forecast Card HUD with coordinates, elevation, UTC offset,
+ *    4-column metrics (humidity, wind km/h, AQI, UV), and taller 12h curve.
  */
 #include "mp_apps_decl.h"
 #include "mp_assets.h"
-#include "mp_compact_ui.h"
 #include "mp_audio.h"
+#include "mp_compact_ui.h"
 #include "mp_earth_tex.h"
 #include "mp_font.h"
 #include "mp_icons.h"
+#include "mp_shell.h"
 #include "mp_theme.h"
 #include "mp_tz_net.h"
 #include "mp_ui.h"
+#include "mp_weather_globe.h"
 #include "mp_weather_net.h"
 
 #include <math.h>
@@ -45,9 +48,10 @@
 #define WE_INV_PI_F         0.31830989f
 #define WE_INV_TWO_PI_F     0.15915494f
 #define WE_DEG2RAD_F        (WE_PI_F / 180.0f)
+#define WE_RAD2DEG_F        (180.0f / WE_PI_F)
 #define WE_TILT_LIMIT_F     (72.0f * WE_DEG2RAD_F)
 
-/* ── Layout Geometry (480x480 Pure OLED, R60 Corner Safe, Zero Pills) ───── */
+/* ── Layout Geometry (480x480 Pure OLED, R60 Corner Safe) ───────────────── */
 #define WE_HDR_LINE_Y       48
 #define WE_VIEW_Y0          49
 #define WE_VIEW_Y1          366     /* exclusive: globe rows 49..365 */
@@ -55,16 +59,31 @@
 #define WE_BAR_LINE_Y       434
 
 #define WE_GLOBE_CX         240.0f
-#define WE_GLOBE_CY_NORM    208.0f  /* 208 +- 148 = 60..356: full halo in 49..365 */
-#define WE_GLOBE_CY_ZOOM    216.0f
-#define WE_GLOBE_R_NORM     148.0f
-#define WE_GLOBE_R_ZOOM     200.0f
+#define WE_GLOBE_CY         208.0f  /* 208 +- 148 = 60..356: full halo in 49..365 */
+#define WE_GLOBE_R_BASE     148.0f
+#define WE_ZOOM_MIN         1.0f
+#define WE_ZOOM_MAX         3.5f
+#define WE_HI_ZOOM_THRESH   1.35f
 #define WE_HALO_PAD         12.0f
+
+/* Right-edge floating zoom rail (R60 corner safe: y=148..268) */
+#define WE_RAIL_X0          428
+#define WE_RAIL_X1          474
+#define WE_RAIL_Y0          148
+#define WE_RAIL_Y1          268
+#define WE_RAIL_W           (WE_RAIL_X1 - WE_RAIL_X0)
+#define WE_RAIL_H           (WE_RAIL_Y1 - WE_RAIL_Y0)
+
+/* Expandable 12h Forecast Card HUD */
+#define WE_CARD_X0          12
+#define WE_CARD_Y0          148
+#define WE_CARD_W           456
+#define WE_CARD_H           285     /* 148..433 inclusive */
 
 #define WE_CLOUD_W          64u
 #define WE_CLOUD_H          32u
 #define WE_PRESET_COUNT     6u
-#define WE_CITY_COUNT       MP_WX_MAX_SLOTS /* 0 = IP-located current city, 1..6 = presets */
+#define WE_CITY_COUNT       MP_WX_MAX_SLOTS /* 0=local, 1..6=presets, 7=pick */
 #define WE_STAR_COUNT       48u
 
 /* ── Restrained Pure-OLED Palette ───────────────────────────────────────── */
@@ -75,7 +94,10 @@
 #define WE_C_HAIRLINE       mp_rgb565(0x22252Bu)     /* 1px OLED rule */
 #define WE_C_HAIRLINE_SUB   mp_rgb565(0x1B1E23u)     /* subtle divider */
 #define WE_C_PRESS_BG       mp_rgb565(0x13151Au)     /* flat press flash */
-#define WE_C_SKY            mp_rgb565(0x42C4FFu)     /* crisp sky cyan */
+#define WE_C_CARD_BG        mp_rgb565(0x0B0D12u)     /* elevated dark OLED panel */
+#define WE_C_RAIL_BORDER    mp_rgb565(0x2C313Cu)     /* zoom rail border */
+#define WE_C_GRAT           mp_rgb565(0x5A8AB0u)     /* subtle graticule cyan-slate */
+#define WE_C_SKY            mp_rgb565(0x42C4FFu)     /* crisp sky cyan / pick target */
 #define WE_C_AMBER          mp_rgb565(0xFFB84Du)     /* warm sun/city amber */
 #define WE_C_CLOUD_LT       mp_rgb565(0xDCE4F0u)     /* vector cloud body */
 #define WE_C_CLOUD_DK       mp_rgb565(0x7C8799u)     /* vector cloud back */
@@ -105,6 +127,97 @@ static const we_city_meta_t k_presets[WE_PRESET_COUNT] = {
     {"东京", "Tokyo",    35.6762f,  139.6503f, 36,  140},
     {"纽约", "New York", 40.7128f,  -74.0060f, 41,  -74},
     {"伦敦", "London",   51.5074f,   -0.1278f, 52,    0},
+};
+
+/* 56 global major cities for instant zero-network place resolution */
+typedef struct {
+    const char *zh;
+    const char *en;
+    float lat;
+    float lon;
+} we_world_city_t;
+
+static const we_world_city_t k_world_cities[] = {
+    /* East Asia (12) */
+    {"上海",       "Shanghai",      31.2304f,  121.4737f},
+    {"北京",       "Beijing",       39.9042f,  116.4074f},
+    {"深圳",       "Shenzhen",      22.5431f,  114.0579f},
+    {"广州",       "Guangzhou",     23.1291f,  113.2644f},
+    {"香港",       "Hong Kong",     22.3193f,  114.1694f},
+    {"台北",       "Taipei",        25.0330f,  121.5654f},
+    {"成都",       "Chengdu",       30.5728f,  104.0668f},
+    {"西安",       "Xi'an",         34.3416f,  108.9398f},
+    {"武汉",       "Wuhan",         30.5928f,  114.3055f},
+    {"东京",       "Tokyo",         35.6762f,  139.6503f},
+    {"大阪",       "Osaka",         34.6937f,  135.5023f},
+    {"首尔",       "Seoul",         37.5665f,  126.9780f},
+    /* Southeast & South Asia (9) */
+    {"新加坡",     "Singapore",      1.3521f,  103.8198f},
+    {"曼谷",       "Bangkok",       13.7563f,  100.5018f},
+    {"雅加达",     "Jakarta",       -6.2088f,  106.8456f},
+    {"马尼拉",     "Manila",        14.5995f,  120.9842f},
+    {"河内",       "Hanoi",         21.0278f,  105.8342f},
+    {"新德里",     "New Delhi",     28.6139f,   77.2090f},
+    {"孟买",       "Mumbai",        19.0760f,   72.8777f},
+    {"班加罗尔",   "Bengaluru",     12.9716f,   77.5946f},
+    {"加尔各答",   "Kolkata",       22.5726f,   88.3639f},
+    /* Middle East & Central Asia (5) */
+    {"迪拜",       "Dubai",         25.2048f,   55.2708f},
+    {"利雅得",     "Riyadh",        24.7136f,   46.6753f},
+    {"伊斯坦布尔", "Istanbul",      41.0082f,   28.9784f},
+    {"德黑兰",     "Tehran",        35.6892f,   51.3890f},
+    {"阿拉木图",   "Almaty",        43.2220f,   76.8512f},
+    /* Europe (10) */
+    {"伦敦",       "London",        51.5074f,   -0.1278f},
+    {"巴黎",       "Paris",         48.8566f,    2.3522f},
+    {"柏林",       "Berlin",        52.5200f,   13.4050f},
+    {"马德里",     "Madrid",        40.4168f,   -3.7038f},
+    {"罗马",       "Rome",          41.9028f,   12.4964f},
+    {"阿姆斯特丹", "Amsterdam",     52.3676f,    4.9041f},
+    {"莫斯科",     "Moscow",        55.7558f,   37.6173f},
+    {"斯德哥尔摩", "Stockholm",     59.3293f,   18.0686f},
+    {"雅典",       "Athens",        37.9838f,   23.7275f},
+    {"雷克雅未克", "Reykjavik",     64.1466f,  -21.9426f},
+    /* Africa (6) */
+    {"开罗",       "Cairo",         30.0444f,   31.2357f},
+    {"拉各斯",     "Lagos",          6.5244f,    3.3792f},
+    {"内罗毕",     "Nairobi",       -1.2921f,   36.8219f},
+    {"约翰内斯堡", "Johannesburg", -26.2041f,   28.0473f},
+    {"开普敦",     "Cape Town",    -33.9249f,   18.4241f},
+    {"卡萨布兰卡", "Casablanca",    33.5731f,   -7.5898f},
+    /* North America (8) */
+    {"纽约",       "New York",      40.7128f,  -74.0060f},
+    {"洛杉矶",     "Los Angeles",   34.0522f, -118.2437f},
+    {"旧金山",     "San Francisco", 37.7749f, -122.4194f},
+    {"芝加哥",     "Chicago",       41.8781f,  -87.6298f},
+    {"迈阿密",     "Miami",         25.7617f,  -80.1918f},
+    {"多伦多",     "Toronto",       43.6532f,  -79.3832f},
+    {"温哥华",     "Vancouver",     49.2827f, -123.1207f},
+    {"墨西哥城",   "Mexico City",   19.4326f,  -99.1332f},
+    /* South America (4) */
+    {"圣保罗",     "Sao Paulo",    -23.5505f,  -46.6333f},
+    {"布宜诺斯",   "Buenos Aires", -34.6037f,  -58.3816f},
+    {"利马",       "Lima",         -12.0464f,  -77.0428f},
+    {"波哥大",     "Bogota",         4.7110f,  -74.0721f},
+    /* Oceania (2) */
+    {"悉尼",       "Sydney",       -33.8688f,  151.2093f},
+    {"奥克兰",     "Auckland",     -36.8485f,  174.7633f},
+};
+
+_Static_assert(sizeof(k_world_cities) / sizeof(k_world_cities[0]) == 56u,
+               "k_world_cities must contain 56 global major cities");
+
+/* Exact Q12 reciprocals 4096 / n for n = 0..64 (zero-division coastline blend) */
+static const uint16_t k_recip64_q12[65] = {
+       0u, 4096u, 2048u, 1365u, 1024u,  819u,  683u,  585u,
+     512u,  455u,  410u,  372u,  341u,  315u,  293u,  273u,
+     256u,  241u,  228u,  216u,  205u,  195u,  186u,  178u,
+     171u,  164u,  158u,  152u,  146u,  141u,  137u,  132u,
+     128u,  124u,  120u,  117u,  114u,  111u,  108u,  105u,
+     102u,  100u,   98u,   95u,   93u,   91u,   89u,   87u,
+      85u,   84u,   82u,   80u,   79u,   77u,   76u,   74u,
+      73u,   72u,   71u,   69u,   68u,   67u,   66u,   65u,
+      64u,
 };
 
 /* Precomputed real-world metropolitan hubs for night-side amber city lights */
@@ -162,9 +275,15 @@ typedef struct {
 
     /* City & view modes */
     uint8_t city_idx;
-    bool forecast_mode;      /* false=实况, true=预报 5h curve */
-    bool zoom_2x;            /* false=R148, true=R200 */
+    bool forecast_mode;      /* false=实况, true=预报 12h curve */
+    bool card_expanded;      /* true=expanded 12h rich forecast HUD */
     uint8_t light_mode;      /* 0=orbital terminator, 1=night city lights, 2=full day */
+
+    /* Continuous smooth zoom (1.0x..3.5x) & pinch */
+    float zoom;
+    float tgt_zoom;
+    float pinch_zoom0;
+    bool pinching;
 
     /* 3D Globe orientation & motion (radians) */
     float cam_lon;
@@ -175,7 +294,7 @@ typedef struct {
     float tgt_lat;
     bool slewing;
 
-    /* Smooth zoom & solar vector interpolation */
+    /* Derived sphere geometry & solar vector */
     float cur_radius;
     float cur_cy;
     float sun_x;
@@ -184,15 +303,33 @@ typedef struct {
     float cloud_phase;
     float pulse_phase;
 
-    /* Touch drag tracking */
+    /* Touch drag & 320ms deferred single-tap tracking */
     bool dragging;
+    bool drag_moved;
+    int16_t drag_start_x;
+    int16_t drag_start_y;
     int16_t last_x;
     int16_t last_y;
     uint32_t last_move_ms;
 
-    /* Bottom bar flat press highlight */
+    bool pending_tap;
+    int16_t pending_tap_x;
+    int16_t pending_tap_y;
+    uint32_t pending_tap_ms;
+
+    /* Arbitrary globe point pick state (MP_WX_SLOT_PICK) */
+    bool pick_active;
+    uint8_t pick_surface_kind;
+    float pick_lat;
+    float pick_lon;
+    uint32_t pick_seq;
+    char pick_label_zh[32];
+    char pick_label_en[32];
+
+    /* Bottom bar & zoom rail flat press highlight */
     uint8_t press_id;        /* 1..4 */
     uint16_t press_ms;
+    uint8_t rail_press;      /* 1=+, 2=reset, 3=- */
 
     /* Live Open-Meteo telemetry & shared IP geolocation */
     mp_geo_t geo;
@@ -207,25 +344,28 @@ typedef struct {
     uint8_t *earth_idx;      /* PSRAM-inflated 320x160 palette index, freed in we_exit */
 
 #ifndef MP_UI_INSPECT
-    /* On-demand PSRAM globe backdrop cache (no stars/beacons, freed in we_exit). */
+    /* On-demand PSRAM globe backdrop cache (no stars/active beacon/rail, freed in we_exit). */
     uint16_t *globe_cache;
     bool chrome_valid;
     uint8_t c_city;
     bool c_fc;
-    bool c_zoom;
+    bool c_card;
+    int16_t c_zoom_q100;
     uint8_t c_light;
     uint8_t c_press;
+    uint8_t c_rail;
     bool c_en;
     uint32_t c_wx_seq;
     uint32_t c_geo_seq;
+    uint32_t c_pick_seq;
     bool globe_valid;
     float g_lon, g_lat, g_r, g_cy, g_sx, g_sy, g_sz;
     uint32_t g_cq;
     uint8_t g_light;
     uint8_t g_city;
-    bool g_zoom;
     uint16_t g_cloud_q8;
     uint32_t g_geo_seq;
+    uint32_t g_pick_seq;
     uint32_t g_star_tick;
     int16_t pbx0, pby0, pbx1, pby1;
 #endif
@@ -233,6 +373,207 @@ typedef struct {
 
 _Static_assert(sizeof(weather_state_t) <= MP_APP_STATE_ARENA_BYTES,
                "weather_state_t must fit MP_APP_STATE_ARENA_BYTES");
+
+/* ── Exact 3D Projection, Unprojection & Offline Place Resolver ─────────── */
+void mp_we_project_latlon(float lat_deg, float lon_deg,
+                          float cam_lon_rad, float cam_lat_rad,
+                          float *vx, float *vy, float *vz)
+{
+    float lat = lat_deg * WE_DEG2RAD_F;
+    float lon = lon_deg * WE_DEG2RAD_F;
+    float cl = cosf(lat);
+    float wx = cl * sinf(lon);
+    float wy = sinf(lat);
+    float wz = cl * cosf(lon);
+
+    float cy = cosf(cam_lon_rad), sy = sinf(cam_lon_rad);
+    float cp = cosf(cam_lat_rad), sp = sinf(cam_lat_rad);
+    if (vx) *vx = cy * wx - sy * wz;
+    if (vy) *vy = -sy * sp * wx + cp * wy - cy * sp * wz;
+    if (vz) *vz = sy * cp * wx + sp * wy + cy * cp * wz;
+}
+
+bool mp_we_unproject_screen(float sx, float sy,
+                            float cx, float cy, float radius,
+                            float cam_lon_rad, float cam_lat_rad,
+                            float *out_lat_deg, float *out_lon_deg)
+{
+    if (!isfinite(sx) || !isfinite(sy) || !isfinite(cx) || !isfinite(cy) ||
+        !isfinite(radius) || !isfinite(cam_lon_rad) || !isfinite(cam_lat_rad) ||
+        radius <= 1.0f) {
+        return false;
+    }
+    float inv_r = 1.0f / radius;
+    float vx = (sx - cx) * inv_r;
+    float vy = (cy - sy) * inv_r;
+    float r2 = vx * vx + vy * vy;
+    if (r2 > 1.0f) return false;
+
+    float vz = sqrtf((r2 < 1.0f) ? (1.0f - r2) : 0.0f);
+    float c_lon = cosf(cam_lon_rad), s_lon = sinf(cam_lon_rad);
+    float c_lat = cosf(cam_lat_rad), s_lat = sinf(cam_lat_rad);
+
+    /* Exact inverse M (orthonormal transpose of M^T) */
+    float wx =  c_lon * vx - s_lon * s_lat * vy + s_lon * c_lat * vz;
+    float wy =               c_lat * vy         + s_lat * vz;
+    float wz = -s_lon * vx - c_lon * s_lat * vy + c_lon * c_lat * vz;
+    if (wy > 1.0f) wy = 1.0f;
+    if (wy < -1.0f) wy = -1.0f;
+
+    float lat = asinf(wy) * WE_RAD2DEG_F;
+    float lon = atan2f(wx, wz) * WE_RAD2DEG_F;
+    if (out_lat_deg) *out_lat_deg = lat;
+    if (out_lon_deg) *out_lon_deg = lon;
+    return true;
+}
+
+static float we_great_circle_km(float lat1_deg, float lon1_deg,
+                                float lat2_deg, float lon2_deg)
+{
+    float dlat = (lat2_deg - lat1_deg) * WE_DEG2RAD_F;
+    float dlon = (lon2_deg - lon1_deg) * WE_DEG2RAD_F;
+    float la1 = lat1_deg * WE_DEG2RAD_F;
+    float la2 = lat2_deg * WE_DEG2RAD_F;
+    float s1 = sinf(dlat * 0.5f);
+    float s2 = sinf(dlon * 0.5f);
+    float a = s1 * s1 + cosf(la1) * cosf(la2) * s2 * s2;
+    if (a < 0.0f) a = 0.0f;
+    if (a > 1.0f) a = 1.0f;
+    return 2.0f * 6371.0f * asinf(sqrtf(a));
+}
+
+void mp_we_resolve_place_label(float lat_deg, float lon_deg,
+                               uint8_t surface_kind, bool en,
+                               char *out, size_t cap)
+{
+    if (!out || cap == 0u) return;
+    if (!isfinite(lat_deg)) lat_deg = 0.0f;
+    if (!isfinite(lon_deg)) lon_deg = 0.0f;
+    if (lat_deg < -90.0f) lat_deg = -90.0f;
+    if (lat_deg > 90.0f) lat_deg = 90.0f;
+    while (lon_deg > 180.0f) lon_deg -= 360.0f;
+    while (lon_deg < -180.0f) lon_deg += 360.0f;
+
+    const size_t n = sizeof(k_world_cities) / sizeof(k_world_cities[0]);
+    size_t best_i = 0u;
+    float best_km = 1e9f;
+    for (size_t i = 0u; i < n; ++i) {
+        float d = we_great_circle_km(lat_deg, lon_deg,
+                                     k_world_cities[i].lat, k_world_cities[i].lon);
+        if (d < best_km) {
+            best_km = d;
+            best_i = i;
+        }
+    }
+
+    if (best_km < 120.0f) {
+        snprintf(out, cap, "%s", en ? k_world_cities[best_i].en : k_world_cities[best_i].zh);
+        return;
+    }
+    if (best_km < 450.0f) {
+        if (en) {
+            snprintf(out, cap, "Near %s", k_world_cities[best_i].en);
+        } else {
+            snprintf(out, cap, "近%s", k_world_cities[best_i].zh);
+        }
+        return;
+    }
+
+    /* Polar regions */
+    if (lat_deg <= -65.0f) {
+        const char *lbl = (surface_kind == MP_EARTH_KIND_OCEAN)
+            ? (en ? "Southern Ocean" : "南大洋")
+            : (en ? "Antarctica" : "南极洲");
+        snprintf(out, cap, "%s", lbl);
+        return;
+    }
+    if (lat_deg >= 66.5f) {
+        const char *lbl;
+        if (surface_kind == MP_EARTH_KIND_OCEAN) {
+            lbl = en ? "Arctic Ocean" : "北冰洋";
+        } else if (lon_deg >= -75.0f && lon_deg <= -10.0f) {
+            lbl = en ? "Greenland" : "格陵兰";
+        } else {
+            lbl = en ? "Arctic" : "北极地区";
+        }
+        snprintf(out, cap, "%s", lbl);
+        return;
+    }
+
+    /* Ocean basins */
+    if (surface_kind == MP_EARTH_KIND_OCEAN) {
+        const char *lbl;
+        if (lat_deg < -55.0f) {
+            lbl = en ? "Southern Ocean" : "南大洋";
+        } else if (lat_deg >= 30.0f && lat_deg <= 46.0f && lon_deg >= -6.0f && lon_deg <= 37.0f) {
+            lbl = en ? "Mediterranean" : "地中海";
+        } else if (lon_deg >= 20.0f && lon_deg <= 146.0f && lat_deg < 30.0f &&
+                   (lon_deg < 105.0f || lat_deg < -8.0f)) {
+            lbl = en ? "Indian Ocean" : "印度洋";
+        } else if ((lon_deg >= -70.0f && lon_deg <= 20.0f) ||
+                   (lon_deg >= -98.0f && lon_deg < -70.0f && lat_deg > 10.0f && lat_deg < 32.0f)) {
+            lbl = (lat_deg >= 0.0f)
+                ? (en ? "N. Atlantic" : "北大西洋")
+                : (en ? "S. Atlantic" : "南大西洋");
+        } else {
+            lbl = (lat_deg >= 0.0f)
+                ? (en ? "N. Pacific" : "北太平洋")
+                : (en ? "S. Pacific" : "南太平洋");
+        }
+        snprintf(out, cap, "%s", lbl);
+        return;
+    }
+
+    /* Continental & land fallbacks */
+    const char *lbl;
+    if (lat_deg <= -60.0f) {
+        lbl = en ? "Antarctica" : "南极洲";
+    } else if (lon_deg >= -75.0f && lon_deg <= -10.0f && lat_deg >= 59.0f) {
+        lbl = en ? "Greenland" : "格陵兰";
+    } else if (lon_deg <= -30.0f) {
+        lbl = (lat_deg >= 12.0f)
+            ? (en ? "North America" : "北美洲")
+            : (en ? "South America" : "南美洲");
+    } else if (lon_deg <= 60.0f) {
+        if (lat_deg >= 36.0f && lon_deg >= -25.0f && lon_deg <= 50.0f) {
+            lbl = en ? "Europe" : "欧洲";
+        } else if (lat_deg >= 36.0f && lon_deg > 50.0f) {
+            lbl = en ? "Asia" : "亚洲";
+        } else if (lat_deg >= 12.0f && lon_deg >= 34.0f) {
+            lbl = en ? "Middle East" : "中东";
+        } else {
+            lbl = en ? "Africa" : "非洲";
+        }
+    } else {
+        if (lat_deg <= -10.0f && lon_deg >= 110.0f) {
+            lbl = en ? "Oceania" : "大洋洲";
+        } else {
+            lbl = en ? "Asia" : "亚洲";
+        }
+    }
+    snprintf(out, cap, "%s", lbl);
+}
+
+void mp_we_format_coords(float lat_deg, float lon_deg, char *out, size_t cap)
+{
+    if (!out || cap == 0u) return;
+    if (!isfinite(lat_deg)) lat_deg = 0.0f;
+    if (!isfinite(lon_deg)) lon_deg = 0.0f;
+    if (lat_deg < -90.0f) lat_deg = -90.0f;
+    if (lat_deg > 90.0f) lat_deg = 90.0f;
+    while (lon_deg > 180.0f) lon_deg -= 360.0f;
+    while (lon_deg < -180.0f) lon_deg += 360.0f;
+
+    char ns = (lat_deg >= 0.0f) ? 'N' : 'S';
+    char ew = (lon_deg >= 0.0f) ? 'E' : 'W';
+    float alat = fabsf(lat_deg);
+    float alon = fabsf(lon_deg);
+    if (alat < 0.05f) { alat = 0.0f; ns = 'N'; }
+    if (alon < 0.05f) { alon = 0.0f; ew = 'E'; }
+    int lat10 = mp_clampi((int)(alat * 10.0f + 0.5f), 0, 900);
+    int lon10 = mp_clampi((int)(alon * 10.0f + 0.5f), 0, 1800);
+    snprintf(out, cap, "%d.%d°%c %d.%d°%c", lat10 / 10, lat10 % 10, ns, lon10 / 10, lon10 % 10, ew);
+}
 
 /* ── Fast Pure-Float Math Helpers (Zero double) ─────────────────────────── */
 static float we_wrap_angle(float a)
@@ -394,14 +735,22 @@ static bool we_is_online(const mp_ctx_t *ctx)
 
 static bool we_slot_available(const weather_state_t *st, uint8_t slot)
 {
-    if (slot == 0u) return st->geo.valid;
-    return slot < WE_CITY_COUNT;
+    if (slot == MP_WX_SLOT_LOCAL) return st->geo.valid;
+    if (slot == MP_WX_SLOT_PICK) return st->pick_active;
+    return slot >= 1u && slot <= WE_PRESET_COUNT;
 }
 
 static void we_slot_coords(const weather_state_t *st, uint8_t slot,
                            float *lat, float *lon, int16_t *lat_disp, int16_t *lon_disp)
 {
-    if (slot == 0u && st->geo.valid) {
+    if (slot == MP_WX_SLOT_PICK && st->pick_active) {
+        if (lat) *lat = st->pick_lat;
+        if (lon) *lon = st->pick_lon;
+        if (lat_disp) *lat_disp = (int16_t)(st->pick_lat + (st->pick_lat >= 0.0f ? 0.5f : -0.5f));
+        if (lon_disp) *lon_disp = (int16_t)(st->pick_lon + (st->pick_lon >= 0.0f ? 0.5f : -0.5f));
+        return;
+    }
+    if (slot == MP_WX_SLOT_LOCAL && st->geo.valid) {
         if (lat) *lat = st->geo.lat;
         if (lon) *lon = st->geo.lon;
         if (lat_disp) *lat_disp = (int16_t)(st->geo.lat + (st->geo.lat >= 0.0f ? 0.5f : -0.5f));
@@ -417,7 +766,12 @@ static void we_slot_coords(const weather_state_t *st, uint8_t slot,
 
 static const char *we_slot_name(const weather_state_t *st, uint8_t slot, bool en)
 {
-    if (slot == 0u && st->geo.valid) {
+    if (slot == MP_WX_SLOT_PICK && st->pick_active) {
+        const char *lbl = en ? st->pick_label_en : st->pick_label_zh;
+        if (lbl[0] != '\0') return lbl;
+        return en ? "Pin" : "选点";
+    }
+    if (slot == MP_WX_SLOT_LOCAL && st->geo.valid) {
         if (st->geo.city[0] != '\0') return st->geo.city;
         return en ? "Local" : "本地";
     }
@@ -425,15 +779,34 @@ static const char *we_slot_name(const weather_state_t *st, uint8_t slot, bool en
     return en ? k_presets[pi].name_en : k_presets[pi].name_zh;
 }
 
+/* Cycle through local + 6 preset cities (slots 0..6); from PICK jump to first/last */
 static uint8_t we_step_slot(const weather_state_t *st, int dir)
 {
-    uint8_t idx = st->city_idx;
-    for (uint8_t n = 0u; n < WE_CITY_COUNT; ++n) {
-        idx = (dir >= 0) ? (uint8_t)((idx + 1u) % WE_CITY_COUNT)
-                         : (uint8_t)((idx + WE_CITY_COUNT - 1u) % WE_CITY_COUNT);
+    const uint8_t preset_slots = WE_PRESET_COUNT + 1u; /* 0..6 */
+    if (st->city_idx == MP_WX_SLOT_PICK) {
+        if (dir >= 0) return st->geo.valid ? MP_WX_SLOT_LOCAL : 1u;
+        return (uint8_t)WE_PRESET_COUNT;
+    }
+    uint8_t idx = (st->city_idx < preset_slots) ? st->city_idx : 1u;
+    for (uint8_t n = 0u; n < preset_slots; ++n) {
+        idx = (dir >= 0) ? (uint8_t)((idx + 1u) % preset_slots)
+                         : (uint8_t)((idx + preset_slots - 1u) % preset_slots);
         if (we_slot_available(st, idx)) return idx;
     }
     return 1u;
+}
+
+static uint8_t we_sample_surface_kind(const weather_state_t *st, float lat_deg, float lon_deg)
+{
+    if (!st || !st->earth_idx) return 0xFFu;
+    float u = lon_deg * (1.0f / 360.0f) + 0.5f;
+    while (u < 0.0f) u += 1.0f;
+    while (u >= 1.0f) u -= 1.0f;
+    float v = 0.5f - lat_deg * (1.0f / 180.0f);
+    int tx = mp_clampi((int)(u * (float)MP_EARTH_TEX_W), 0, (int)MP_EARTH_TEX_W - 1);
+    int ty = mp_clampi((int)(v * (float)(MP_EARTH_TEX_H - 1u) + 0.5f), 0, (int)MP_EARTH_TEX_H - 1);
+    uint8_t idx = st->earth_idx[(uint32_t)ty * MP_EARTH_TEX_W + (uint32_t)tx];
+    return st->pal_kind[idx];
 }
 
 static void we_update_cloud_scale(weather_state_t *st)
@@ -456,6 +829,18 @@ static void we_request_active(const mp_ctx_t *ctx, weather_state_t *st, bool for
     mp_weather_net_request(st->city_idx, lat, lon, we_is_online(ctx), force);
     mp_weather_net_sync(&st->wx);
     we_update_cloud_scale(st);
+}
+
+static void we_set_target_zoom(weather_state_t *st, float z)
+{
+    st->tgt_zoom = mp_clampf(z, WE_ZOOM_MIN, WE_ZOOM_MAX);
+}
+
+static void we_cycle_zoom(weather_state_t *st)
+{
+    if (st->tgt_zoom < 1.75f) st->tgt_zoom = 2.1f;
+    else if (st->tgt_zoom < 2.85f) st->tgt_zoom = 3.2f;
+    else st->tgt_zoom = 1.0f;
 }
 
 /* Compute target world-space unit solar vector for active lighting mode */
@@ -508,12 +893,15 @@ static void we_select_city(mp_ctx_t *ctx, weather_state_t *st, uint8_t idx, bool
 {
     idx = (uint8_t)(idx % WE_CITY_COUNT);
     if (!we_slot_available(st, idx)) idx = 1u;
+    if (idx != MP_WX_SLOT_PICK) {
+        st->pick_active = false;
+    }
     st->city_idx = idx;
     if (haptic) st->user_picked = true;
     float lat = 0.0f, lon = 0.0f;
     we_slot_coords(st, idx, &lat, &lon, NULL, NULL);
-    st->tgt_lon = lon * WE_DEG2RAD_F;
-    st->tgt_lat = lat * WE_DEG2RAD_F;
+    st->tgt_lon = we_wrap_angle(lon * WE_DEG2RAD_F);
+    st->tgt_lat = mp_clampf(lat * WE_DEG2RAD_F, -WE_TILT_LIMIT_F, WE_TILT_LIMIT_F);
     st->slewing = true;
     st->vel_lon = 0.0f;
     st->vel_lat = 0.0f;
@@ -524,10 +912,91 @@ static void we_select_city(mp_ctx_t *ctx, weather_state_t *st, uint8_t idx, bool
     }
 }
 
+/* Project city/pick slot lat/lon to view space (vx, vy, vz) */
+static void we_project_city(const weather_state_t *st, uint8_t idx,
+                            float *vx, float *vy, float *vz)
+{
+    float lat_deg = 0.0f, lon_deg = 0.0f;
+    we_slot_coords(st, idx, &lat_deg, &lon_deg, NULL, NULL);
+    mp_we_project_latlon(lat_deg, lon_deg, st->cam_lon, st->cam_lat, vx, vy, vz);
+}
+
+static void we_commit_globe_tap(mp_ctx_t *ctx, weather_state_t *st,
+                                int16_t tap_x, int16_t tap_y)
+{
+    /* 1. If close (< 22px) to a visible preset or local city pin, snap to that city */
+    int best = -1;
+    float best_d2 = 22.0f * 22.0f;
+    for (uint8_t i = 0u; i <= WE_PRESET_COUNT; ++i) {
+        if (!we_slot_available(st, i)) continue;
+        float vx, vy, vz;
+        we_project_city(st, i, &vx, &vy, &vz);
+        if (vz <= 0.08f) continue;
+        float sx = WE_GLOBE_CX + vx * st->cur_radius;
+        float sy = st->cur_cy - vy * st->cur_radius;
+        float dx = (float)tap_x - sx;
+        float dy = (float)tap_y - sy;
+        float d2 = dx * dx + dy * dy;
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            best = (int)i;
+        }
+    }
+    if (best >= 0) {
+        we_select_city(ctx, st, (uint8_t)best, true);
+        return;
+    }
+
+    /* 2. Otherwise unproject exact (tap_x, tap_y) -> (lat, lon) on the 3D globe */
+    float lat_deg = 0.0f, lon_deg = 0.0f;
+    if (!mp_we_unproject_screen((float)tap_x, (float)tap_y,
+                                WE_GLOBE_CX, st->cur_cy, st->cur_radius,
+                                st->cam_lon, st->cam_lat, &lat_deg, &lon_deg)) {
+        return; /* tapped deep space outside globe */
+    }
+
+    st->pick_active = true;
+    st->pick_lat = lat_deg;
+    st->pick_lon = lon_deg;
+    st->pick_surface_kind = we_sample_surface_kind(st, lat_deg, lon_deg);
+    mp_we_resolve_place_label(lat_deg, lon_deg, st->pick_surface_kind, false,
+                              st->pick_label_zh, sizeof(st->pick_label_zh));
+    mp_we_resolve_place_label(lat_deg, lon_deg, st->pick_surface_kind, true,
+                              st->pick_label_en, sizeof(st->pick_label_en));
+    st->city_idx = MP_WX_SLOT_PICK;
+    st->user_picked = true;
+    st->pick_seq++;
+    st->tgt_lon = we_wrap_angle(lon_deg * WE_DEG2RAD_F);
+    st->tgt_lat = mp_clampf(lat_deg * WE_DEG2RAD_F, -WE_TILT_LIMIT_F, WE_TILT_LIMIT_F);
+    st->slewing = true;
+    st->vel_lon = 0.0f;
+    st->vel_lat = 0.0f;
+
+    mp_weather_net_request(MP_WX_SLOT_PICK, lat_deg, lon_deg, we_is_online(ctx), true);
+    mp_weather_net_sync(&st->wx);
+    we_update_cloud_scale(st);
+    if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+    if (ctx && ctx->audio) mp_audio_sfx(ctx->audio, MP_SFX_TAP);
+}
+
 /* ── App Lifecycle ──────────────────────────────────────────────────────── */
 static uint8_t we_session_tab(const void *state)
 {
-    return ((const weather_state_t *)state)->city_idx;
+    const weather_state_t *st = (const weather_state_t *)state;
+    return (st->city_idx <= WE_PRESET_COUNT) ? st->city_idx : 0u;
+}
+
+static bool we_on_back(mp_ctx_t *ctx, void *state)
+{
+    weather_state_t *st = (weather_state_t *)state;
+    if (!st) return false;
+    if (st->card_expanded) {
+        st->card_expanded = false;
+        st->pending_tap = false;
+        if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        return true;
+    }
+    return false;
 }
 
 static void we_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
@@ -553,21 +1022,23 @@ static void we_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
         mp_tz_net_request_geo();
     }
 
-    if (tab >= 1u && tab < WE_CITY_COUNT) {
+    if (tab >= 1u && tab <= WE_PRESET_COUNT) {
         st->city_idx = tab;
         st->user_picked = true;
     } else {
-        st->city_idx = st->geo.valid ? 0u : 1u;
+        st->city_idx = st->geo.valid ? MP_WX_SLOT_LOCAL : 1u;
         st->user_picked = false;
     }
     float lat = 0.0f, lon = 0.0f;
     we_slot_coords(st, st->city_idx, &lat, &lon, NULL, NULL);
-    st->cam_lon = lon * WE_DEG2RAD_F;
-    st->cam_lat = lat * WE_DEG2RAD_F;
+    st->cam_lon = we_wrap_angle(lon * WE_DEG2RAD_F);
+    st->cam_lat = mp_clampf(lat * WE_DEG2RAD_F, -WE_TILT_LIMIT_F, WE_TILT_LIMIT_F);
     st->tgt_lon = st->cam_lon;
     st->tgt_lat = st->cam_lat;
-    st->cur_radius = WE_GLOBE_R_NORM;
-    st->cur_cy = WE_GLOBE_CY_NORM;
+    st->zoom = WE_ZOOM_MIN;
+    st->tgt_zoom = WE_ZOOM_MIN;
+    st->cur_radius = WE_GLOBE_R_BASE;
+    st->cur_cy = WE_GLOBE_CY;
     st->light_mode = 0u;
     we_target_sun_vec(ctx, st, &st->sun_x, &st->sun_y, &st->sun_z);
     mp_weather_net_sync(&st->wx);
@@ -600,6 +1071,19 @@ static void we_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
     float dt = (float)dt_ms * 0.001f;
     if (dt > 0.05f) dt = 0.05f;
 
+    /* Commit deferred single-tap after 320ms double-tap disambiguation window */
+    if (st->pending_tap && !st->dragging && !st->pinching && ctx) {
+        int32_t age = (int32_t)(ctx->now_ms - st->pending_tap_ms);
+        if (age < 0) {
+            st->pending_tap = false;
+        } else if (age >= (int32_t)MP_KEY_DBL_WINDOW_MS) {
+            int16_t tx = st->pending_tap_x;
+            int16_t ty = st->pending_tap_y;
+            st->pending_tap = false;
+            we_commit_globe_tap(ctx, st, tx, ty);
+        }
+    }
+
     bool online = we_is_online(ctx);
     mp_geo_t g = {0};
     if (mp_tz_net_get_geo(&g) && g.valid) {
@@ -611,8 +1095,8 @@ static void we_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
             st->geo = g;
             st->geo_seq++;
             if (!st->user_picked) {
-                we_select_city(ctx, st, 0u, false);
-            } else if (st->city_idx == 0u) {
+                we_select_city(ctx, st, MP_WX_SLOT_LOCAL, false);
+            } else if (st->city_idx == MP_WX_SLOT_LOCAL) {
                 we_request_active(ctx, st, false);
             }
         }
@@ -644,19 +1128,19 @@ static void we_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
     st->pulse_phase += dt * 0.92f;
     if (st->pulse_phase >= 1.0f) st->pulse_phase -= 1.0f;
 
-    /* Smooth zoom animation (R=148 <-> R=200) */
-    float tgt_r = st->zoom_2x ? WE_GLOBE_R_ZOOM : WE_GLOBE_R_NORM;
-    float tgt_cy = st->zoom_2x ? WE_GLOBE_CY_ZOOM : WE_GLOBE_CY_NORM;
-    float zk = mp_clampf(dt * 10.5f, 0.04f, 0.45f);
-    st->cur_radius += (tgt_r - st->cur_radius) * zk;
-    st->cur_cy += (tgt_cy - st->cur_cy) * zk;
-    if (fabsf(tgt_r - st->cur_radius) < 0.15f) {
-        st->cur_radius = tgt_r;
-        st->cur_cy = tgt_cy;
+    /* Smooth continuous zoom animation (1.0x..3.5x -> R=148..518) */
+    if (!st->pinching) {
+        float zk = mp_clampf(dt * 10.5f, 0.04f, 0.45f);
+        st->zoom += (st->tgt_zoom - st->zoom) * zk;
+        if (fabsf(st->tgt_zoom - st->zoom) < 0.004f) {
+            st->zoom = st->tgt_zoom;
+        }
+        st->cur_radius = WE_GLOBE_R_BASE * st->zoom;
     }
+    st->cur_cy = WE_GLOBE_CY;
 
-    /* Smooth auto-slew to selected city OR silky inertial spin */
-    if (!st->dragging) {
+    /* Smooth auto-slew to selected city/pick OR silky inertial spin */
+    if (!st->dragging && !st->pinching) {
         if (st->slewing) {
             float dlon = we_wrap_angle(st->tgt_lon - st->cam_lon);
             float dlat = st->tgt_lat - st->cam_lat;
@@ -701,24 +1185,16 @@ static void we_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
     }
 }
 
-/* Project city lat/lon to view space (vx, vy, vz) */
-static void we_project_city(const weather_state_t *st, uint8_t idx,
-                            float *vx, float *vy, float *vz)
+static bool we_in_zoom_rail(int x, int y)
 {
-    float lat_deg = 0.0f, lon_deg = 0.0f;
-    we_slot_coords(st, idx, &lat_deg, &lon_deg, NULL, NULL);
-    float lat = lat_deg * WE_DEG2RAD_F;
-    float lon = lon_deg * WE_DEG2RAD_F;
-    float cl = mp_cosf(lat);
-    float wx = cl * mp_sinf(lon);
-    float wy = mp_sinf(lat);
-    float wz = cl * mp_cosf(lon);
+    return x >= WE_RAIL_X0 && x <= WE_RAIL_X1 && y >= WE_RAIL_Y0 && y <= WE_RAIL_Y1;
+}
 
-    float cy = mp_cosf(st->cam_lon), sy = mp_sinf(st->cam_lon);
-    float cp = mp_cosf(st->cam_lat), sp = mp_sinf(st->cam_lat);
-    *vx = cy * wx - sy * wz;
-    *vy = -sy * sp * wx + cp * wy - cy * sp * wz;
-    *vz = sy * cp * wx + sp * wy + cy * cp * wz;
+static uint8_t we_rail_cell(int y)
+{
+    if (y < WE_RAIL_Y0 + 40) return 1u; /* + */
+    if (y < WE_RAIL_Y0 + 80) return 2u; /* reset */
+    return 3u;                          /* - */
 }
 
 /* ── Input Handling ─────────────────────────────────────────────────────── */
@@ -727,35 +1203,107 @@ static void we_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     weather_state_t *st = (weather_state_t *)state;
     if (!ctx || !st || !ev) return;
 
+    /* Two-finger pinch & contact cancellation */
+    if (ev->type == MP_INP_CANCEL) {
+        st->dragging = false;
+        st->pinching = false;
+        st->pending_tap = false;
+        st->rail_press = 0u;
+        st->vel_lon = 0.0f;
+        st->vel_lat = 0.0f;
+        return;
+    }
+    if (ev->type == MP_INP_PINCH_BEGIN) {
+        st->pinching = true;
+        st->dragging = false;
+        st->pending_tap = false;
+        st->slewing = false;
+        st->rail_press = 0u;
+        st->card_expanded = false;
+        st->vel_lon = 0.0f;
+        st->vel_lat = 0.0f;
+        st->pinch_zoom0 = st->zoom;
+        st->tgt_zoom = st->zoom;
+        return;
+    }
+    if (ev->type == MP_INP_PINCH_UPDATE) {
+        if (st->pinching) {
+            float prev_z = st->zoom;
+            float scale = (float)ev->scale_q16 * (1.0f / 65536.0f);
+            float next_z = mp_clampf(st->pinch_zoom0 * scale, WE_ZOOM_MIN, WE_ZOOM_MAX);
+            st->zoom = next_z;
+            st->tgt_zoom = next_z;
+            st->cur_radius = WE_GLOBE_R_BASE * st->zoom;
+            int prev_d = (int)(prev_z * 100.0f + 0.5f);
+            int next_d = (int)(next_z * 100.0f + 0.5f);
+            mp_shell_detent(ctx, prev_d, next_d, 25, 100, 350);
+        }
+        return;
+    }
+    if (ev->type == MP_INP_PINCH_END) {
+        st->pinching = false;
+        st->tgt_zoom = st->zoom;
+        return;
+    }
+
     if (ev->type == MP_INP_BOOT_CLICK || ev->type == MP_INP_INTERACT_RIGHT) {
+        st->pending_tap = false;
         we_select_city(ctx, st, we_step_slot(st, 1), true);
         return;
     }
     if (ev->type == MP_INP_INTERACT_LEFT) {
+        st->pending_tap = false;
         we_select_city(ctx, st, we_step_slot(st, -1), true);
         return;
     }
 
-    /* Silky 2-axis globe touch drag with velocity capture */
+    /* Silky 2-axis globe touch drag (blocked on zoom rail and expanded card) */
     if (ev->type == MP_INP_DOWN) {
-        if (ev->y >= WE_VIEW_Y0 && ev->y < WE_VIEW_Y1) {
+        if (!st->card_expanded && we_in_zoom_rail(ev->x, ev->y)) {
+            st->rail_press = we_rail_cell(ev->y);
+            st->pending_tap = false;
+            return;
+        }
+        if (!st->card_expanded && ev->y >= WE_VIEW_Y0 && ev->y < WE_VIEW_Y1) {
             st->dragging = true;
+            st->drag_moved = false;
+            st->drag_start_x = ev->x;
+            st->drag_start_y = ev->y;
             st->slewing = false;
             st->vel_lon = 0.0f;
             st->vel_lat = 0.0f;
             st->last_x = ev->x;
             st->last_y = ev->y;
             st->last_move_ms = ev->now_ms;
+        } else {
+            st->pending_tap = false;
         }
         return;
     }
 
-    if (ev->type == MP_INP_MOVE && st->dragging) {
+    if (ev->type == MP_INP_MOVE) {
+        if (st->rail_press != 0u) {
+            if (!we_in_zoom_rail(ev->x, ev->y)) st->rail_press = 0u;
+            return;
+        }
+        if (!st->dragging) return;
+
+        int tdx = (int)ev->x - (int)st->drag_start_x;
+        int tdy = (int)ev->y - (int)st->drag_start_y;
+        if (tdx * tdx + tdy * tdy >= 49) {
+            st->drag_moved = true;
+            st->pending_tap = false;
+        }
+
         int dx = (int)ev->x - (int)st->last_x;
         int dy = (int)ev->y - (int)st->last_y;
         if (!dx && !dy) return;
-        float rad_per_px = 1.15f / (st->cur_radius > 40.0f ? st->cur_radius : WE_GLOBE_R_NORM);
-        float dlon = -(float)dx * rad_per_px;
+
+        /* Latitude-compensated drag sensitivity scaled by current zoom radius */
+        float rad_per_px = 1.15f / (st->cur_radius > 40.0f ? st->cur_radius : WE_GLOBE_R_BASE);
+        float cos_lat = mp_cosf(st->cam_lat);
+        if (cos_lat < 0.30f) cos_lat = 0.30f;
+        float dlon = -(float)dx * (rad_per_px / cos_lat);
         float dlat = (float)dy * rad_per_px;
 
         st->cam_lon = we_wrap_angle(st->cam_lon + dlon);
@@ -777,9 +1325,9 @@ static void we_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     }
 
     if (ev->type == MP_INP_UP) {
+        st->rail_press = 0u;
         if (st->dragging) {
-            /* Kill residual inertia if finger paused before lifting */
-            if (ev->now_ms - st->last_move_ms > 90u) {
+            if (!st->drag_moved || ev->now_ms - st->last_move_ms > 90u) {
                 st->vel_lon = 0.0f;
                 st->vel_lat = 0.0f;
             }
@@ -788,30 +1336,104 @@ static void we_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         return;
     }
 
-    if (ev->type == MP_INP_DOUBLE_TAP && ev->y >= WE_VIEW_Y0 && ev->y < WE_VIEW_Y1) {
-        st->zoom_2x = !st->zoom_2x;
-        if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
+    /* Swipe-up on telemetry strip expands 12h card; swipe-down on card collapses it */
+    if (ev->type == MP_INP_SWIPE_UP) {
+        st->pending_tap = false;
+        int y0 = (int)ev->y - (int)ev->dy;
+        if (!st->card_expanded && y0 >= WE_STRIP_LINE_Y - 8 && y0 < WE_BAR_LINE_Y) {
+            st->card_expanded = true;
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        }
+        return;
+    }
+    if (ev->type == MP_INP_SWIPE_DOWN) {
+        st->pending_tap = false;
+        int y0 = (int)ev->y - (int)ev->dy;
+        if (st->card_expanded && y0 >= WE_CARD_Y0 && y0 < WE_BAR_LINE_Y) {
+            st->card_expanded = false;
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        }
         return;
     }
 
-    /* Swipe on lower weather strip switches cities */
-    if ((ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT) &&
-        ev->y - ev->dy >= WE_STRIP_LINE_Y && ev->y - ev->dy < WE_BAR_LINE_Y) {
-        uint8_t next = we_step_slot(st, (ev->type == MP_INP_SWIPE_LEFT) ? 1 : -1);
-        we_select_city(ctx, st, next, true);
+    /* Horizontal swipe on telemetry strip or expanded card cycles cities */
+    if (ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT) {
+        st->pending_tap = false;
+        int y0 = (int)ev->y - (int)ev->dy;
+        if ((st->card_expanded && y0 >= WE_CARD_Y0 && y0 < WE_BAR_LINE_Y) ||
+            (!st->card_expanded && y0 >= WE_STRIP_LINE_Y && y0 < WE_BAR_LINE_Y)) {
+            uint8_t next = we_step_slot(st, (ev->type == MP_INP_SWIPE_LEFT) ? 1 : -1);
+            we_select_city(ctx, st, next, true);
+        }
         return;
     }
 
     if (ev->type != MP_INP_TAP && ev->type != MP_INP_DOUBLE_TAP) return;
+    if (ev->type == MP_INP_DOUBLE_TAP) st->pending_tap = false;
 
     /* Top back chevron */
     if (mp_compact_hit_back(ev->x, ev->y)) {
+        st->pending_tap = false;
+        if (we_on_back(ctx, st)) return;
         if (ctx->go_home) ctx->go_home(ctx);
         return;
     }
 
-    /* Top header city/temp tap -> re-center / next city / retry on error */
+    /* Bottom flat hardware bar (y=434..480, 4 existing hitboxes preserved intact) */
+    if (ev->y >= WE_BAR_LINE_Y - 4) {
+        st->pending_tap = false;
+        if (ev->x < 136) {
+            st->press_id = 1u;
+            st->press_ms = 130u;
+            we_select_city(ctx, st, we_step_slot(st, 1), true);
+        } else if (ev->x < 240) {
+            st->press_id = 2u;
+            st->press_ms = 130u;
+            st->forecast_mode = !st->forecast_mode;
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        } else if (ev->x < 344) {
+            st->press_id = 3u;
+            st->press_ms = 130u;
+            st->card_expanded = false;
+            we_cycle_zoom(st);
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
+        } else {
+            st->press_id = 4u;
+            st->press_ms = 130u;
+            st->light_mode = (uint8_t)((st->light_mode + 1u) % 3u);
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+            if (ctx->toast) {
+                static const char *const k_lm_zh[3] = {"昼夜光影", "夜景城市灯", "全昼光照"};
+                static const char *const k_lm_en[3] = {"Orbital Terminator", "Night City Lights", "Full Daylight"};
+                ctx->toast(ctx, ctx->lang_en ? k_lm_en[st->light_mode] : k_lm_zh[st->light_mode]);
+            }
+        }
+        return;
+    }
+
+    /* Expanded 12h Forecast Card modal hit handling */
+    if (st->card_expanded) {
+        st->pending_tap = false;
+        /* Tap above card OR tap collapse chevron (top-right of card) -> collapse */
+        if (ev->y < WE_CARD_Y0 ||
+            (ev->x >= 400 && ev->y >= WE_CARD_Y0 && ev->y <= WE_CARD_Y0 + 52)) {
+            st->card_expanded = false;
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+            return;
+        }
+        /* Tap card body on error/offline -> retry fetch */
+        uint8_t slot = st->city_idx % WE_CITY_COUNT;
+        if (!st->wx.slots[slot].valid &&
+            (st->wx.state[slot] == MP_WX_NET_ERROR || st->wx.state[slot] == MP_WX_NET_OFFLINE)) {
+            we_request_active(ctx, st, true);
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        }
+        return;
+    }
+
+    /* Top header city/temp tap -> next city / retry on error */
     if (ev->y < WE_HDR_LINE_Y + 4 && ev->x >= 72) {
+        st->pending_tap = false;
         if (ev->x >= 336) {
             mp_wx_net_state_t ns = st->wx.state[st->city_idx % WE_CITY_COUNT];
             if (ns == MP_WX_NET_ERROR || ns == MP_WX_NET_OFFLINE || ns == MP_WX_NET_STALE) {
@@ -830,70 +1452,57 @@ static void we_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         return;
     }
 
-    /* Bottom flat hardware bar (y=434..480, 4 cells in x=24..456) */
-    if (ev->y >= WE_BAR_LINE_Y - 4) {
-        if (ev->x < 136) {
-            st->press_id = 1u;
-            st->press_ms = 130u;
-            we_select_city(ctx, st, we_step_slot(st, 1), true);
-        } else if (ev->x < 240) {
-            st->press_id = 2u;
-            st->press_ms = 130u;
-            st->forecast_mode = !st->forecast_mode;
-            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
-        } else if (ev->x < 344) {
-            st->press_id = 3u;
-            st->press_ms = 130u;
-            st->zoom_2x = !st->zoom_2x;
-            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
-        } else {
-            st->press_id = 4u;
-            st->press_ms = 130u;
-            st->light_mode = (uint8_t)((st->light_mode + 1u) % 3u);
-            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
-            if (ctx->toast) {
-                static const char *const k_lm_zh[3] = {"昼夜光影", "夜景城市灯", "全昼光照"};
-                static const char *const k_lm_en[3] = {"Orbital Terminator", "Night City Lights", "Full Daylight"};
-                ctx->toast(ctx, ctx->lang_en ? k_lm_en[st->light_mode] : k_lm_zh[st->light_mode]);
-            }
-        }
-        return;
-    }
-
-    /* Tapping lower telemetry strip retries on error/empty, else toggles Live / Forecast */
+    /* Tap lower telemetry strip -> expand rich 12h Forecast Card HUD */
     if (ev->y >= WE_STRIP_LINE_Y && ev->y < WE_BAR_LINE_Y) {
+        st->pending_tap = false;
         uint8_t slot = st->city_idx % WE_CITY_COUNT;
         if (!st->wx.slots[slot].valid && st->wx.state[slot] == MP_WX_NET_ERROR) {
             we_request_active(ctx, st, true);
-        } else {
-            st->forecast_mode = !st->forecast_mode;
         }
+        st->card_expanded = true;
         if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         return;
     }
 
-    /* Tapping a visible city pin on the globe selects & slews directly to it */
+    /* Right-edge floating zoom rail (+ / reset / -) */
+    if (we_in_zoom_rail(ev->x, ev->y)) {
+        st->pending_tap = false;
+        uint8_t cell = we_rail_cell(ev->y);
+        if (cell == 1u) {
+            we_set_target_zoom(st, st->tgt_zoom + 0.5f);
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        } else if (cell == 2u) {
+            we_set_target_zoom(st, WE_ZOOM_MIN);
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
+        } else {
+            we_set_target_zoom(st, st->tgt_zoom - 0.5f);
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        }
+        return;
+    }
+
+    /* Globe viewport: double-tap zooms + slews; single-tap defers 320ms to pick */
     if (ev->y >= WE_VIEW_Y0 && ev->y < WE_VIEW_Y1) {
-        int best = -1;
-        float best_d2 = 26.0f * 26.0f;
-        for (uint8_t i = 0u; i < WE_CITY_COUNT; ++i) {
-            if (!we_slot_available(st, i)) continue;
-            float vx, vy, vz;
-            we_project_city(st, i, &vx, &vy, &vz);
-            if (vz <= 0.08f) continue;
-            float sx = WE_GLOBE_CX + vx * st->cur_radius;
-            float sy = st->cur_cy - vy * st->cur_radius;
-            float dx = (float)ev->x - sx;
-            float dy = (float)ev->y - sy;
-            float d2 = dx * dx + dy * dy;
-            if (d2 < best_d2) {
-                best_d2 = d2;
-                best = (int)i;
+        if (ev->type == MP_INP_DOUBLE_TAP) {
+            st->pending_tap = false;
+            we_cycle_zoom(st);
+            float ulat = 0.0f, ulon = 0.0f;
+            if (mp_we_unproject_screen((float)ev->x, (float)ev->y,
+                                       WE_GLOBE_CX, st->cur_cy, st->cur_radius,
+                                       st->cam_lon, st->cam_lat, &ulat, &ulon)) {
+                st->tgt_lon = we_wrap_angle(ulon * WE_DEG2RAD_F);
+                st->tgt_lat = mp_clampf(ulat * WE_DEG2RAD_F, -WE_TILT_LIMIT_F, WE_TILT_LIMIT_F);
+                st->slewing = true;
+                st->vel_lon = 0.0f;
+                st->vel_lat = 0.0f;
             }
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
+            return;
         }
-        if (best >= 0) {
-            we_select_city(ctx, st, (uint8_t)best, true);
-        }
+        st->pending_tap = true;
+        st->pending_tap_x = ev->x;
+        st->pending_tap_y = ev->y;
+        st->pending_tap_ms = ev->now_ms;
     }
 }
 
@@ -964,7 +1573,7 @@ static void we_draw_wx_icon(mp_canvas_t *fb, float cx, float cy, float s, we_wx_
     mp_gfx_fill_circle(fb, cx + 7.2f * s, cy + 3.0f * s, 1.0f * s, WE_C_SKY, 210u);
 }
 
-/* ── Fast Bilinear Cloud Map Sampler (Integer, Zero sinf) ───────────────── */
+/* ── Fast Bilinear Cloud/City Map Sampler (Integer, Zero sinf) ──────────── */
 static inline __attribute__((always_inline)) uint32_t we_sample_cloud_q8(const uint8_t *cmap, uint32_t u_q8, uint32_t v_q8)
 {
     uint32_t x0 = (u_q8 >> 8) & (WE_CLOUD_W - 1u);
@@ -991,13 +1600,14 @@ static inline uint32_t we_div5_u32(uint32_t x)
     return (x * 52429u) >> 18;
 }
 
-/* ── Fast Single-Pixel 3D Earth Shader (SWAR Bilinear + Terminator + Rim) ─
+/* ── Fast Single-Pixel 3D Earth Shader (SWAR Bilinear + Coastline Sharpen) ─
  * day_mode: 1 = sunlit span (sun_cos >= 0.34), -1 = night span (<= -0.16), 0 = mixed.
- * no_rim:   true when nz >= 0.85 across the span (zero Fresnel scatter contribution). */
+ * no_rim:   true when nz >= 0.85 across the span (zero Fresnel scatter contribution).
+ * hi_zoom:  true when zoom > 1.35x -> sub-texel coastline sharpening + de-blocked city lights. */
 static inline __attribute__((always_inline)) uint16_t we_shade_earth_q8(
     const weather_state_t *st, uint32_t u_q8, uint32_t v_q8,
     float nz, float sun_cos, uint32_t c_off1, uint32_t c_off2,
-    int day_mode, bool no_rim, uint32_t edge_aa)
+    int day_mode, bool no_rim, bool hi_zoom, uint32_t edge_aa)
 {
     uint32_t tx0 = u_q8 >> 8;
     uint32_t tx1 = (tx0 + 1u == MP_EARTH_TEX_W) ? 0u : (tx0 + 1u);
@@ -1012,10 +1622,13 @@ static inline __attribute__((always_inline)) uint16_t we_shade_earth_q8(
     uint8_t i01 = eidx[row1 + tx0];
     uint8_t i11 = eidx[row1 + tx1];
 
-    uint32_t rb, sg;
+    uint32_t sr, sg, sb;
+    uint8_t kind = st->pal_kind[i00];
     if (i00 == i10 && i00 == i01 && i00 == i11) {
-        rb = st->pal_rb[i00];
+        uint32_t rb = st->pal_rb[i00];
+        sr = (rb >> 16) & 0xFFu;
         sg = st->pal_g[i00];
+        sb = rb & 0xFFu;
     } else {
         uint32_t fx = (u_q8 & 255u) >> 2;  /* 0..63 */
         uint32_t fy = (v_q8 & 255u) >> 2;  /* 0..63 */
@@ -1025,15 +1638,73 @@ static inline __attribute__((always_inline)) uint16_t we_shade_earth_q8(
         uint32_t w10 = (fx  * ify) >> 6;
         uint32_t w01 = (ifx * fy)  >> 6;
         uint32_t w11 = 64u - w00 - w10 - w01;
-        /* 4-tap SWAR bilinear blend (overflow-proof: max channel sum = 255 * 64 = 16320) */
-        rb = (st->pal_rb[i00] * w00 + st->pal_rb[i10] * w10 +
-              st->pal_rb[i01] * w01 + st->pal_rb[i11] * w11) >> 6;
-        sg = (st->pal_g[i00] * w00 + st->pal_g[i10] * w10 +
-              st->pal_g[i01] * w01 + st->pal_g[i11] * w11) >> 6;
+
+        uint8_t k00 = st->pal_kind[i00];
+        uint8_t k10 = st->pal_kind[i10];
+        uint8_t k01 = st->pal_kind[i01];
+        uint8_t k11 = st->pal_kind[i11];
+        uint32_t l_cov = (k00 ? w00 : 0u) + (k10 ? w10 : 0u) +
+                         (k01 ? w01 : 0u) + (k11 ? w11 : 0u);
+
+        if (hi_zoom && l_cov > 0u && l_cov < 64u) {
+            /* Sub-texel coastline sharpening: separate pure ocean & pure land/ice,
+             * apply steep 1-2px ramp around l_cov=32 + subtle littoral highlight. */
+            uint32_t o_rb = 0u, o_g = 0u, l_rb = 0u, l_g = 0u;
+            uint32_t ice_w = 0u;
+            if (k00) { l_rb += st->pal_rb[i00] * w00; l_g += st->pal_g[i00] * w00; if (k00 == MP_EARTH_KIND_ICE) ice_w += w00; }
+            else     { o_rb += st->pal_rb[i00] * w00; o_g += st->pal_g[i00] * w00; }
+            if (k10) { l_rb += st->pal_rb[i10] * w10; l_g += st->pal_g[i10] * w10; if (k10 == MP_EARTH_KIND_ICE) ice_w += w10; }
+            else     { o_rb += st->pal_rb[i10] * w10; o_g += st->pal_g[i10] * w10; }
+            if (k01) { l_rb += st->pal_rb[i01] * w01; l_g += st->pal_g[i01] * w01; if (k01 == MP_EARTH_KIND_ICE) ice_w += w01; }
+            else     { o_rb += st->pal_rb[i01] * w01; o_g += st->pal_g[i01] * w01; }
+            if (k11) { l_rb += st->pal_rb[i11] * w11; l_g += st->pal_g[i11] * w11; if (k11 == MP_EARTH_KIND_ICE) ice_w += w11; }
+            else     { o_rb += st->pal_rb[i11] * w11; o_g += st->pal_g[i11] * w11; }
+
+            uint32_t inv_l = k_recip64_q12[l_cov];
+            uint32_t inv_o = k_recip64_q12[64u - l_cov];
+            uint32_t lr = ((l_rb >> 16) * inv_l) >> 12;
+            uint32_t lg = (l_g * inv_l) >> 12;
+            uint32_t lb = ((l_rb & 0xFFFFu) * inv_l) >> 12;
+            uint32_t or_ = ((o_rb >> 16) * inv_o) >> 12;
+            uint32_t og = (o_g * inv_o) >> 12;
+            uint32_t ob = ((o_rb & 0xFFFFu) * inv_o) >> 12;
+
+            uint32_t sharp;
+            if (l_cov <= 26u) sharp = 0u;
+            else if (l_cov >= 38u) sharp = 64u;
+            else sharp = ((l_cov - 26u) * 342u) >> 6; /* [0..64] crisp 1-2px ramp */
+            uint32_t isharp = 64u - sharp;
+
+            sr = (or_ * isharp + lr * sharp) >> 6;
+            sg = (og  * isharp + lg * sharp) >> 6;
+            sb = (ob  * isharp + lb * sharp) >> 6;
+
+            /* Subtle shoreline highlight right along the sub-texel boundary */
+            if (l_cov >= 24u && l_cov <= 40u) {
+                uint32_t cd = (l_cov >= 32u) ? (l_cov - 32u) : (32u - l_cov);
+                uint32_t shore = (8u - cd) * 4u; /* 0..32 */
+                sr += shore >> 2;
+                sg += (shore * 3u) >> 2;
+                sb += shore;
+                if (sr > 255u) sr = 255u;
+                if (sg > 255u) sg = 255u;
+                if (sb > 255u) sb = 255u;
+            }
+            kind = (l_cov >= 32u) ? ((ice_w * 2u >= l_cov) ? MP_EARTH_KIND_ICE : MP_EARTH_KIND_LAND)
+                                  : MP_EARTH_KIND_OCEAN;
+        } else {
+            /* 4-tap SWAR bilinear blend (overflow-proof: max channel sum = 255 * 64 = 16320) */
+            uint32_t rb = (st->pal_rb[i00] * w00 + st->pal_rb[i10] * w10 +
+                           st->pal_rb[i01] * w01 + st->pal_rb[i11] * w11) >> 6;
+            sg = (st->pal_g[i00] * w00 + st->pal_g[i10] * w10 +
+                  st->pal_g[i01] * w01 + st->pal_g[i11] * w11) >> 6;
+            sr = (rb >> 16) & 0xFFu;
+            sb = rb & 0xFFu;
+            if (hi_zoom) {
+                kind = (l_cov >= 32u) ? (k00 ? k00 : MP_EARTH_KIND_LAND) : MP_EARTH_KIND_OCEAN;
+            }
+        }
     }
-    uint32_t sr = (rb >> 16) & 0xFFu;
-    uint32_t sb = rb & 0xFFu;
-    uint8_t kind = st->pal_kind[i00];
 
     /* Dynamic solar day/night terminator (1 / (0.34 - (-0.16)) == 2.0 exact) */
     uint32_t day_q8;
@@ -1079,15 +1750,22 @@ static inline __attribute__((always_inline)) uint16_t we_shade_earth_q8(
     uint32_t cu_base = we_div5_u32(u_q8); /* [0, 320*256) -> [0, 64*256) exact */
     uint32_t cv_base = we_div5_u32(v_q8); /* [0, 160*256) -> [0, 32*256) exact */
 
-    /* Warm amber metropolitan city lights on night-side land */
+    /* Warm amber metropolitan city lights on night-side land (de-blocked at high zoom) */
     if (day_mode <= 0 && kind == MP_EARTH_KIND_LAND && day_q8 < 116u) {
-        uint32_t cx = cu_base >> 8;       /* exact tx0 / 5 in [0, 63] */
-        uint32_t cy = cv_base >> 8;       /* exact ty0 / 5 in [0, 31] */
-        if (cx >= WE_CLOUD_W) cx = WE_CLOUD_W - 1u;
-        if (cy >= WE_CLOUD_H) cy = WE_CLOUD_H - 1u;
-        uint32_t urban = st->city_map[(cy << 6) + cx];
+        uint32_t urban;
+        if (hi_zoom) {
+            urban = we_sample_cloud_q8(st->city_map, cu_base & 0x3FFFu, cv_base & 0x1FFFu);
+        } else {
+            uint32_t cx = cu_base >> 8;
+            uint32_t cy = cv_base >> 8;
+            if (cx >= WE_CLOUD_W) cx = WE_CLOUD_W - 1u;
+            if (cy >= WE_CLOUD_H) cy = WE_CLOUD_H - 1u;
+            urban = st->city_map[(cy << 6) + cx];
+        }
         if (urban > 10u) {
-            uint32_t h = (tx0 * 374761393u + ty0 * 668265263u);
+            uint32_t hx = hi_zoom ? (u_q8 >> 6) : tx0;
+            uint32_t hy = hi_zoom ? (v_q8 >> 6) : ty0;
+            uint32_t h = (hx * 374761393u + hy * 668265263u);
             h = (h ^ (h >> 13)) * 1274126177u;
             uint32_t spk = (h >> 24) & 0xFFu;
             uint32_t night_w = (116u - day_q8) * 2u; /* 0..232 */
@@ -1167,7 +1845,8 @@ static inline __attribute__((always_inline)) uint16_t we_shade_earth_q8(
 static inline uint16_t we_shade_earth_px(const weather_state_t *st,
                                          float u, float v, float nz,
                                          float sun_cos, uint32_t c_off1,
-                                         uint32_t c_off2, uint32_t edge_aa)
+                                         uint32_t c_off2, bool hi_zoom,
+                                         uint32_t edge_aa)
 {
     /* Equirectangular Q8 coordinates into 320x160 NASA Blue Marble */
     float u_tex = u * (float)MP_EARTH_TEX_W;
@@ -1182,7 +1861,7 @@ static inline uint16_t we_shade_earth_px(const weather_state_t *st,
     uint32_t v_q8 = (uint32_t)(v_tex * 256.0f);
     if (v_q8 >= (MP_EARTH_TEX_H << 8)) v_q8 = (MP_EARTH_TEX_H << 8) - 1u;
 
-    return we_shade_earth_q8(st, u_q8, v_q8, nz, sun_cos, c_off1, c_off2, 0, false, edge_aa);
+    return we_shade_earth_q8(st, u_q8, v_q8, nz, sun_cos, c_off1, c_off2, 0, false, hi_zoom, edge_aa);
 }
 
 /* ── Deep-space starfield outside sphere + halo ─────────────────────────── */
@@ -1235,8 +1914,9 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
     const float r_out = R + WE_HALO_PAD;
     const float r_out2 = r_out * r_out;
     const float r_aa_in = R - 1.15f;
+    const bool hi_zoom = (R > WE_GLOBE_R_BASE * WE_HI_ZOOM_THRESH);
 
-    /* 2. Per-frame orthonormal rotation matrix M (view -> world) & view-space Sun */
+    /* Per-frame orthonormal rotation matrix M (view -> world) & view-space Sun */
     const float cy = mp_cosf(st->cam_lon);
     const float sy = mp_sinf(st->cam_lon);
     const float cp = mp_cosf(st->cam_lat);
@@ -1258,7 +1938,7 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
     const int cx_i = (int)gcx;
     const int w_lim = fb->width - 1;
 
-    /* 3. Fast scanline renderer: adaptive 8-px interior / 4-px limb spans with endpoint reuse */
+    /* Fast scanline renderer: adaptive 16/8/4-px spans with endpoint reuse */
     for (int y = y_min; y <= y_max; ++y) {
         const float dy = ((float)y + 0.5f) - gcy;
         const float dy2 = dy * dy;
@@ -1289,12 +1969,21 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
             const float rr = px * px + py2;
 
             if (rr <= 1.0f) {
-                /* Adaptive span step: 8-px in smooth interior (rr < 0.72), 4-px near limb (<= 0.86) */
+                /* Adaptive span step: 16-px at high zoom (R>=260, rr<0.50), 8-px interior, 4-px limb */
                 int step = 0;
                 float px_end = 0.0f;
                 float rr_end = 2.0f;
                 if (rr <= 0.86f) {
-                    if (rr < 0.72f && x + 8 <= x_end) {
+                    if (R >= 260.0f && rr < 0.50f && x + 16 <= x_end) {
+                        const float px16 = (((float)(x + 16) + 0.5f) - gcx) * inv_r;
+                        const float rr16 = px16 * px16 + py2;
+                        if (rr16 < 0.50f) {
+                            step = 16;
+                            px_end = px16;
+                            rr_end = rr16;
+                        }
+                    }
+                    if (step == 0 && rr < 0.72f && x + 8 <= x_end) {
                         const float px8 = (((float)(x + 8) + 0.5f) - gcx) * inv_r;
                         const float rr8 = px8 * px8 + py2;
                         if (rr8 < 0.72f) {
@@ -1339,9 +2028,9 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
                     const float v1 = we_fast_asinf(wy1) * WE_INV_PI_F + 0.5f;
 
                     /* Use fast linear UV interpolation unless crossing dateline or near poles */
-                    const float u_lim = (step == 8) ? 0.22f : 0.14f;
+                    const float u_lim = (step == 16) ? 0.24f : ((step == 8) ? 0.22f : 0.14f);
                     if (fabsf(u1 - u0) < u_lim && fabsf(wy0) < 0.92f && fabsf(wy1) < 0.92f) {
-                        const float inv_s = (step == 8) ? 0.125f : 0.25f;
+                        const float inv_s = (step == 16) ? 0.0625f : ((step == 8) ? 0.125f : 0.25f);
                         const float dnz = (nz1 - nz0) * inv_s;
                         float nzz = nz0;
                         float sc = svx * px + row_sun + svz * nz0;
@@ -1353,7 +2042,7 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
                         const bool all_night = (sc <= -0.16f && sc_end <= -0.16f);
                         const bool no_rim = (nz0 >= 0.85f && nz1 >= 0.85f);
                         if (uv_in) {
-                            const int shift = (step == 8) ? 3 : 2;
+                            const int shift = (step == 16) ? 4 : ((step == 8) ? 3 : 2);
                             int32_t u_q16 = (int32_t)(u0 * (float)(MP_EARTH_TEX_W << 16));
                             int32_t u1_q16 = (int32_t)(u1 * (float)(MP_EARTH_TEX_W << 16));
                             int32_t v_q16 = (int32_t)((1.0f - v0) * (float)((MP_EARTH_TEX_H - 1u) << 16));
@@ -1369,22 +2058,22 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
                             if (all_day && no_rim) {
                                 for (int k = 0; k < step; ++k, u_q16 += du_q16, v_q16 += dv_q16, nzz += dnz, sc += dsc) {
                                     row[x + k] = we_shade_earth_q8(st, (uint32_t)u_q16 >> 8, (uint32_t)v_q16 >> 8,
-                                                                   nzz, sc, c_off1, c_off2, 1, true, 256u);
+                                                                   nzz, sc, c_off1, c_off2, 1, true, hi_zoom, 256u);
                                 }
                             } else if (all_day) {
                                 for (int k = 0; k < step; ++k, u_q16 += du_q16, v_q16 += dv_q16, nzz += dnz, sc += dsc) {
                                     row[x + k] = we_shade_earth_q8(st, (uint32_t)u_q16 >> 8, (uint32_t)v_q16 >> 8,
-                                                                   nzz, sc, c_off1, c_off2, 1, false, 256u);
+                                                                   nzz, sc, c_off1, c_off2, 1, false, hi_zoom, 256u);
                                 }
                             } else if (all_night) {
                                 for (int k = 0; k < step; ++k, u_q16 += du_q16, v_q16 += dv_q16, nzz += dnz, sc += dsc) {
                                     row[x + k] = we_shade_earth_q8(st, (uint32_t)u_q16 >> 8, (uint32_t)v_q16 >> 8,
-                                                                   nzz, sc, c_off1, c_off2, -1, false, 256u);
+                                                                   nzz, sc, c_off1, c_off2, -1, false, hi_zoom, 256u);
                                 }
                             } else {
                                 for (int k = 0; k < step; ++k, u_q16 += du_q16, v_q16 += dv_q16, nzz += dnz, sc += dsc) {
                                     row[x + k] = we_shade_earth_q8(st, (uint32_t)u_q16 >> 8, (uint32_t)v_q16 >> 8,
-                                                                   nzz, sc, c_off1, c_off2, 0, false, 256u);
+                                                                   nzz, sc, c_off1, c_off2, 0, false, hi_zoom, 256u);
                                 }
                             }
                         } else {
@@ -1393,7 +2082,7 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
                             float uu = u0, vv = v0;
                             for (int k = 0; k < step; ++k) {
                                 row[x + k] = we_shade_earth_px(st, uu, vv, nzz, sc,
-                                                               c_off1, c_off2, 256u);
+                                                               c_off1, c_off2, hi_zoom, 256u);
                                 uu += du;
                                 vv += dv;
                                 nzz += dnz;
@@ -1411,7 +2100,7 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
 
                     /* Dateline/pole guard triggered: shade current pixel x with already-computed left endpoint */
                     const float sc0 = svx * px + row_sun + svz * nz0;
-                    row[x] = we_shade_earth_px(st, u0, v0, nz0, sc0, c_off1, c_off2, 256u);
+                    row[x] = we_shade_earth_px(st, u0, v0, nz0, sc0, c_off1, c_off2, hi_zoom, 256u);
                     have_ep = false;
                     ++x;
                     continue;
@@ -1442,7 +2131,7 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
                     edge_aa = (f <= 0.0f) ? 0u : (uint32_t)(f * 256.0f);
                     if (edge_aa > 256u) edge_aa = 256u;
                 }
-                row[x] = we_shade_earth_px(st, u, v, nz, sc, c_off1, c_off2, edge_aa);
+                row[x] = we_shade_earth_px(st, u, v, nz, sc, c_off1, c_off2, hi_zoom, edge_aa);
             } else {
                 have_ep = false;
                 const float d2_px = dx * dx + dy2;
@@ -1468,6 +2157,120 @@ static void we_render_globe_sphere(const weather_state_t *st, mp_canvas_t *fb,
     mp_canvas_mark_dirty(fb, 0, WE_VIEW_Y0, fb->width, WE_VIEW_Y1 - WE_VIEW_Y0);
 }
 
+/* ── Adaptive Frustum-Culled Lat/Lon Graticule (cached in globe_cache) ──── */
+static void we_render_graticule(const weather_state_t *st, mp_canvas_t *fb)
+{
+    const float R = st->cur_radius;
+    const float gcx = WE_GLOBE_CX;
+    const float gcy = st->cur_cy;
+    const int step_deg = (st->zoom < 1.55f) ? 30 : ((st->zoom < 2.50f) ? 15 : 10);
+
+    /* Visible angular half-angle around camera for cheap frustum culling */
+    float vis_r = 255.0f / R;
+    if (vis_r > 1.0f) vis_r = 1.0f;
+    const float vis_ang = we_fast_asinf(vis_r) + 0.14f;
+    const float lat_abs_max = fabsf(st->cam_lat) + vis_ang;
+    const bool cull_lon = (lat_abs_max < 1.44f);
+    const float dlon_max = cull_lon ? (vis_ang / fmaxf(0.18f, mp_cosf(lat_abs_max)) + 0.16f) : WE_PI_F;
+
+    const float cy = mp_cosf(st->cam_lon), sy = mp_sinf(st->cam_lon);
+    const float cp = mp_cosf(st->cam_lat), sp = mp_sinf(st->cam_lat);
+
+    mp_canvas_set_clip(fb, 0, WE_VIEW_Y0, fb->width, WE_VIEW_Y1 - WE_VIEW_Y0);
+
+    /* 1. Parallels (latitude circles aligned to step_deg) */
+    const int lat_lim = (80 / step_deg) * step_deg;
+    for (int lat_d = -lat_lim; lat_d <= lat_lim; lat_d += step_deg) {
+        float lat_r = (float)lat_d * WE_DEG2RAD_F;
+        if (fabsf(lat_r - st->cam_lat) > vis_ang) continue;
+
+        uint8_t base_a = (lat_d == 0) ? 56u : 34u;
+        float cl = mp_cosf(lat_r), sl = mp_sinf(lat_r);
+        bool have = false;
+        float px0 = 0.0f, py0 = 0.0f;
+        for (int lon_d = -180; lon_d <= 180; lon_d += 6) {
+            float lon_r = (float)lon_d * WE_DEG2RAD_F;
+            if (cull_lon && fabsf(we_wrap_angle(lon_r - st->cam_lon)) > dlon_max) {
+                have = false;
+                continue;
+            }
+            float wx = cl * mp_sinf(lon_r);
+            float wy = sl;
+            float wz = cl * mp_cosf(lon_r);
+            float vx = cy * wx - sy * wz;
+            float vy = -sy * sp * wx + cp * wy - cy * sp * wz;
+            float vz = sy * cp * wx + sp * wy + cy * cp * wz;
+            if (vz > 0.04f) {
+                float sx = gcx + vx * R;
+                float sy_p = gcy - vy * R;
+                if (have) {
+                    if (!((px0 < -6.0f && sx < -6.0f) || (px0 > 486.0f && sx > 486.0f) ||
+                          (py0 < (float)(WE_VIEW_Y0 - 6) && sy_p < (float)(WE_VIEW_Y0 - 6)) ||
+                          (py0 > (float)(WE_VIEW_Y1 + 6) && sy_p > (float)(WE_VIEW_Y1 + 6)))) {
+                        float dx = sx - px0, dy = sy_p - py0;
+                        if (dx * dx + dy * dy < 120.0f * 120.0f) {
+                            uint8_t a = (uint8_t)((float)base_a * mp_clampf(vz * 1.4f, 0.35f, 1.0f));
+                            mp_gfx_line(fb, px0, py0, sx, sy_p, 1.0f, WE_C_GRAT, a);
+                        }
+                    }
+                }
+                px0 = sx;
+                py0 = sy_p;
+                have = true;
+            } else {
+                have = false;
+            }
+        }
+    }
+
+    /* 2. Meridians (longitude arcs) */
+    for (int lon_d = -180; lon_d < 180; lon_d += step_deg) {
+        float lon_r = (float)lon_d * WE_DEG2RAD_F;
+        if (cull_lon && fabsf(we_wrap_angle(lon_r - st->cam_lon)) > dlon_max) continue;
+
+        uint8_t base_a = (lon_d == 0) ? 56u : 34u;
+        float slo = mp_sinf(lon_r), clo = mp_cosf(lon_r);
+        bool have = false;
+        float px0 = 0.0f, py0 = 0.0f;
+        for (int lat_d = -80; lat_d <= 80; lat_d += 6) {
+            float lat_r = (float)lat_d * WE_DEG2RAD_F;
+            if (fabsf(lat_r - st->cam_lat) > vis_ang + 0.12f) {
+                have = false;
+                continue;
+            }
+            float cl = mp_cosf(lat_r);
+            float wx = cl * slo;
+            float wy = mp_sinf(lat_r);
+            float wz = cl * clo;
+            float vx = cy * wx - sy * wz;
+            float vy = -sy * sp * wx + cp * wy - cy * sp * wz;
+            float vz = sy * cp * wx + sp * wy + cy * cp * wz;
+            if (vz > 0.04f) {
+                float sx = gcx + vx * R;
+                float sy_p = gcy - vy * R;
+                if (have) {
+                    if (!((px0 < -6.0f && sx < -6.0f) || (px0 > 486.0f && sx > 486.0f) ||
+                          (py0 < (float)(WE_VIEW_Y0 - 6) && sy_p < (float)(WE_VIEW_Y0 - 6)) ||
+                          (py0 > (float)(WE_VIEW_Y1 + 6) && sy_p > (float)(WE_VIEW_Y1 + 6)))) {
+                        float dx = sx - px0, dy = sy_p - py0;
+                        if (dx * dx + dy * dy < 120.0f * 120.0f) {
+                            uint8_t a = (uint8_t)((float)base_a * mp_clampf(vz * 1.4f, 0.35f, 1.0f));
+                            mp_gfx_line(fb, px0, py0, sx, sy_p, 1.0f, WE_C_GRAT, a);
+                        }
+                    }
+                }
+                px0 = sx;
+                py0 = sy_p;
+                have = true;
+            } else {
+                have = false;
+            }
+        }
+    }
+
+    mp_canvas_reset_clip(fb);
+}
+
 /* ── Static E/W horizon ticks + secondary city waypoints (cached in globe_cache) ─ */
 static void we_render_beacons_static(const weather_state_t *st, mp_canvas_t *fb)
 {
@@ -1477,15 +2280,15 @@ static void we_render_beacons_static(const weather_state_t *st, mp_canvas_t *fb)
 
     mp_canvas_set_clip(fb, 0, WE_VIEW_Y0, fb->width, WE_VIEW_Y1 - WE_VIEW_Y0);
 
-    /* Minimal orbital E/W horizon reference ticks in Normal view (strictly inside viewport) */
-    if (!st->zoom_2x && R < 162.0f) {
+    /* Minimal orbital E/W horizon reference ticks in 1x view (strictly inside viewport) */
+    if (st->zoom < 1.10f && R < 162.0f) {
         int r_tk = (int)(R + 15.0f);
         mp_gfx_hline(fb, (int)gcx - r_tk - 7, (int)gcy, 7, WE_C_RETICLE, 195u);
         mp_gfx_hline(fb, (int)gcx + r_tk, (int)gcy, 7, WE_C_RETICLE, 195u);
     }
 
-    /* 1. Secondary visible global cities as crisp minimal orbital waypoints */
-    for (uint8_t i = 0u; i < WE_CITY_COUNT; ++i) {
+    /* Secondary visible global cities as crisp minimal orbital waypoints */
+    for (uint8_t i = 0u; i <= WE_PRESET_COUNT; ++i) {
         if (i == st->city_idx || !we_slot_available(st, i)) continue;
         if (i > 0u && st->geo.valid) {
             float plat = 0.0f, plon = 0.0f;
@@ -1499,77 +2302,145 @@ static void we_render_beacons_static(const weather_state_t *st, mp_canvas_t *fb)
         float sy = gcy - vy * R;
         if (sy < (float)(WE_VIEW_Y0 + 6) || sy > (float)(WE_VIEW_Y1 - 6)) continue;
         uint8_t a = (uint8_t)mp_clampi((int)(vz * 235.0f), 70, 225);
-        mp_gfx_stroke_circle(fb, sx, sy, 4.4f, 1.1f, (i == 0u) ? WE_C_SKY : WE_C_AMBER, (uint8_t)(a >> 1));
+        mp_gfx_stroke_circle(fb, sx, sy, 4.4f, 1.1f, (i == MP_WX_SLOT_LOCAL) ? WE_C_SKY : WE_C_AMBER, (uint8_t)(a >> 1));
         mp_gfx_fill_circle(fb, sx, sy, 2.1f, WE_C_INK, a);
     }
 
     mp_canvas_reset_clip(fb);
 }
 
-/* ── Active City Glowing #FF4C01 Beacon + Concentric Radar Pulse ────────── */
+/* ── Active City Orange Beacon OR Pick Cyan Crosshair + Auto-Flipping Label ─ */
 static void we_render_beacon_active(const weather_state_t *st, mp_canvas_t *fb, bool en)
 {
     const float R = st->cur_radius;
     const float gcx = WE_GLOBE_CX;
     const float gcy = st->cur_cy;
+    const bool is_pick = (st->city_idx == MP_WX_SLOT_PICK && st->pick_active);
+    const uint16_t bcol = is_pick ? WE_C_SKY : MP_C_ORANGE;
 
     mp_canvas_set_clip(fb, 0, WE_VIEW_Y0, fb->width, WE_VIEW_Y1 - WE_VIEW_Y0);
 
-    /* 2. Active city glowing #FF4C01 beacon + concentric radar pulse rings */
     float avx, avy, avz;
     we_project_city(st, st->city_idx, &avx, &avy, &avz);
     if (avz > 0.02f) {
         float sx = gcx + avx * R;
         float sy = gcy - avy * R;
-        if (sy >= (float)(WE_VIEW_Y0 - 4) && sy <= (float)(WE_VIEW_Y1 + 4)) {
+        if (sy >= (float)(WE_VIEW_Y0 - 4) && sy <= (float)(WE_VIEW_Y1 + 4) &&
+            sx >= -12.0f && sx <= 492.0f) {
             /* Dual staggered concentric radar pulse rings */
             for (int ring = 0; ring < 2; ++ring) {
                 float p = st->pulse_phase + (ring == 1 ? 0.5f : 0.0f);
                 if (p >= 1.0f) p -= 1.0f;
-                float pr = 5.5f + p * 19.5f;
+                float pr = (is_pick ? 7.0f : 5.5f) + p * 19.5f;
                 float fade = (1.0f - p);
                 uint8_t pa = (uint8_t)(fade * fade * 225.0f * mp_clampf(avz * 2.2f, 0.25f, 1.0f));
                 if (pa > 6u) {
-                    mp_gfx_stroke_circle(fb, sx, sy, pr, 1.5f, MP_C_ORANGE, pa);
+                    mp_gfx_stroke_circle(fb, sx, sy, pr, 1.5f, bcol, pa);
                 }
             }
-            /* Soft orange beacon halo + crisp pinpoint center */
-            mp_gfx_fill_circle(fb, sx, sy, 6.8f, MP_C_ORANGE, 75u);
-            mp_gfx_fill_circle(fb, sx, sy, 4.0f, MP_C_ORANGE, 255u);
-            mp_gfx_fill_circle(fb, sx, sy, 1.6f, MP_C_WHITE, 255u);
 
-            /* Clean leader label next to pin when comfortably inside viewport */
-            if (avz > 0.22f && sx > 72.0f && sx < 370.0f &&
-                sy > (float)(WE_VIEW_Y0 + 28) && sy < (float)(WE_VIEW_Y1 - 24)) {
+            if (is_pick) {
+                /* Cyan #42C4FF target ring + precision crosshair reticle */
+                mp_gfx_stroke_circle(fb, sx, sy, 8.5f, 1.5f, WE_C_SKY, 240u);
+                mp_gfx_line(fb, sx - 13.0f, sy, sx - 5.5f, sy, 1.5f, WE_C_SKY, 240u);
+                mp_gfx_line(fb, sx + 5.5f, sy, sx + 13.0f, sy, 1.5f, WE_C_SKY, 240u);
+                mp_gfx_line(fb, sx, sy - 13.0f, sx, sy - 5.5f, 1.5f, WE_C_SKY, 240u);
+                mp_gfx_line(fb, sx, sy + 5.5f, sx, sy + 13.0f, 1.5f, WE_C_SKY, 240u);
+                mp_gfx_fill_circle(fb, sx, sy, 2.6f, WE_C_SKY, 255u);
+                mp_gfx_fill_circle(fb, sx, sy, 1.2f, MP_C_WHITE, 255u);
+            } else {
+                /* Soft orange beacon halo + crisp pinpoint center */
+                mp_gfx_fill_circle(fb, sx, sy, 6.8f, MP_C_ORANGE, 75u);
+                mp_gfx_fill_circle(fb, sx, sy, 4.0f, MP_C_ORANGE, 255u);
+                mp_gfx_fill_circle(fb, sx, sy, 1.6f, MP_C_WHITE, 255u);
+            }
+
+            /* Auto-flipping leader label (flips left when sx > 270 to clear zoom rail) */
+            if (avz > 0.20f && sx > 36.0f && sx < 418.0f &&
+                sy > (float)(WE_VIEW_Y0 + 26) && sy < (float)(WE_VIEW_Y1 - 24)) {
                 char tag[48];
                 const char *cname = we_slot_name(st, st->city_idx, en);
                 const mp_wx_sample_t *s = &st->wx.slots[st->city_idx % WE_CITY_COUNT];
                 if (s->valid) {
-                    snprintf(tag, sizeof(tag), "%.16s %d°", cname, (int)s->temp_c);
+                    snprintf(tag, sizeof(tag), "%.18s %d°", cname, (int)s->temp_c);
                 } else {
-                    snprintf(tag, sizeof(tag), "%.16s", cname);
+                    snprintf(tag, sizeof(tag), "%.18s", cname);
                 }
-                float lx = sx + 12.0f;
+                int tag_w = mp_font_measure(MP_FONT_SM, tag);
                 float ly = sy - 10.0f;
-                mp_gfx_line(fb, sx + 5.0f, sy - 3.0f, lx - 2.0f, ly + 2.0f, 1.2f, MP_C_ORANGE, 220u);
-                mp_font_draw(fb, MP_FONT_SM, (int)lx + 1, (int)ly - 8 + 1, tag, WE_C_BG, 210u);
-                mp_font_draw(fb, MP_FONT_SM, (int)lx, (int)ly - 8, tag, WE_C_INK, 245u);
+                int tx;
+                if (sx > 270.0f) {
+                    tx = (int)(sx - 12.0f) - tag_w;
+                    if (tx < 12) tx = 12;
+                    mp_gfx_line(fb, sx - 6.0f, sy - 3.0f, sx - 11.0f, ly + 2.0f, 1.2f, bcol, 225u);
+                } else {
+                    tx = (int)(sx + 12.0f);
+                    if (tx + tag_w > WE_RAIL_X0 - 6) tx = WE_RAIL_X0 - 6 - tag_w;
+                    mp_gfx_line(fb, sx + 6.0f, sy - 3.0f, (float)tx - 2.0f, ly + 2.0f, 1.2f, bcol, 225u);
+                }
+                mp_font_draw(fb, MP_FONT_SM, tx + 1, (int)ly - 8 + 1, tag, WE_C_BG, 215u);
+                mp_font_draw(fb, MP_FONT_SM, tx, (int)ly - 8, tag, WE_C_INK, 250u);
             }
         }
     } else {
-        /* Active city is on far hemisphere -> subtle directional #FF4C01 rim marker */
+        /* Active target on far hemisphere -> directional rim marker */
         float plen = mp_sqrtf(avx * avx + avy * avy);
         if (plen > 0.01f) {
             float rx = gcx + (avx / plen) * (R + 6.0f);
             float ry = gcy - (avy / plen) * (R + 6.0f);
-            if (ry >= (float)(WE_VIEW_Y0 + 6) && ry <= (float)(WE_VIEW_Y1 - 6)) {
-                mp_gfx_fill_circle(fb, rx, ry, 3.6f, MP_C_ORANGE, 230u);
-                mp_gfx_stroke_circle(fb, rx, ry, 6.2f, 1.2f, MP_C_ORANGE, 120u);
+            if (rx >= 6.0f && rx <= 474.0f &&
+                ry >= (float)(WE_VIEW_Y0 + 6) && ry <= (float)(WE_VIEW_Y1 - 6)) {
+                mp_gfx_fill_circle(fb, rx, ry, 3.6f, bcol, 230u);
+                mp_gfx_stroke_circle(fb, rx, ry, 6.2f, 1.2f, bcol, 120u);
             }
         }
     }
 
     mp_canvas_reset_clip(fb);
+}
+
+/* ── Right-Edge Floating Zoom Rail (x=428..474, y=148..268, R60 safe) ───── */
+static void we_render_zoom_rail(const weather_state_t *st, mp_canvas_t *fb)
+{
+    if (st->card_expanded) return;
+
+    const int rx = WE_RAIL_X0;
+    const int ry = WE_RAIL_Y0;
+    const int rw = WE_RAIL_W;
+    const int rh = WE_RAIL_H;
+    const int cx = rx + rw / 2;
+
+    mp_gfx_fill_round_rect_a(fb, rx, ry, rw, rh, 14, WE_C_CARD_BG, 224u);
+    mp_gfx_stroke_round_rect(fb, rx, ry, rw, rh, 14, 1, WE_C_RAIL_BORDER, 220u);
+
+    if (st->rail_press == 1u) {
+        mp_gfx_fill_round_rect(fb, rx + 2, ry + 2, rw - 4, 37, 11, WE_C_PRESS_BG);
+    } else if (st->rail_press == 2u) {
+        mp_gfx_fill_rect(fb, rx + 2, ry + 41, rw - 4, 38, WE_C_PRESS_BG);
+    } else if (st->rail_press == 3u) {
+        mp_gfx_fill_round_rect(fb, rx + 2, ry + 81, rw - 4, 37, 11, WE_C_PRESS_BG);
+    }
+
+    mp_gfx_hline(fb, rx + 8, ry + 40, rw - 16, WE_C_HAIRLINE, 220u);
+    mp_gfx_hline(fb, rx + 8, ry + 80, rw - 16, WE_C_HAIRLINE, 220u);
+
+    /* Top cell: crisp vector '+' */
+    bool at_max = (st->zoom >= WE_ZOOM_MAX - 0.02f);
+    uint16_t plus_col = at_max ? WE_C_DIM : ((st->rail_press == 1u) ? MP_C_ORANGE : WE_C_INK);
+    mp_gfx_line(fb, (float)(cx - 6), (float)(ry + 20), (float)(cx + 6), (float)(ry + 20), 2.0f, plus_col, 255u);
+    mp_gfx_line(fb, (float)cx, (float)(ry + 14), (float)cx, (float)(ry + 26), 2.0f, plus_col, 255u);
+
+    /* Middle cell: current zoom readout (tap resets to 1.0x) */
+    char zbuf[16];
+    int z10 = mp_clampi((int)(st->zoom * 10.0f + 0.5f), 10, 99);
+    snprintf(zbuf, sizeof(zbuf), "%d.%d×", z10 / 10, z10 % 10);
+    uint16_t zcol = (st->zoom > 1.05f) ? MP_C_ORANGE : WE_C_SEC;
+    mp_font_draw_aligned(fb, MP_FONT_SM, rx + 1, ry + 51, rw - 2, MP_ALIGN_CENTER, zbuf, zcol, 255u);
+
+    /* Bottom cell: crisp vector '-' */
+    bool at_min = (st->zoom <= WE_ZOOM_MIN + 0.02f);
+    uint16_t minus_col = at_min ? WE_C_DIM : ((st->rail_press == 3u) ? MP_C_ORANGE : WE_C_INK);
+    mp_gfx_line(fb, (float)(cx - 6), (float)(ry + 100), (float)(cx + 6), (float)(ry + 100), 2.0f, minus_col, 255u);
 }
 
 /* ── Lower Telemetry Strip: Live Readout vs 5-Step Temperature Curve ────── */
@@ -1702,7 +2573,6 @@ static void we_render_telemetry_forecast(const weather_state_t *st, mp_canvas_t 
         ys[i] = 407.0f - norm * 16.0f;
     }
 
-    /* Smooth temperature curve segments */
     for (int i = 0; i < 4; ++i) {
         mp_gfx_line(fb, xs[i], ys[i], xs[i + 1], ys[i + 1], 2.0f, MP_C_ORANGE, 230u);
     }
@@ -1710,12 +2580,10 @@ static void we_render_telemetry_forecast(const weather_state_t *st, mp_canvas_t 
     char buf[48];
     for (int i = 0; i < 5; ++i) {
         int cx = (int)xs[i];
-        /* Top row: mini weather vector glyph + temperature */
         we_draw_wx_icon(fb, xs[i] - 18.0f, 377.0f, 0.56f, (we_wx_kind_t)s->fc_wx[i]);
         snprintf(buf, sizeof(buf), "%d°", (int)s->fc_temp[i]);
         mp_font_draw(fb, MP_FONT_SM, cx - 4, 368, buf, (i == 0) ? WE_C_INK : WE_C_SEC, 255u);
 
-        /* Curve node */
         if (i == 0) {
             mp_gfx_fill_circle(fb, xs[i], ys[i], 4.2f, MP_C_ORANGE, 255u);
             mp_gfx_fill_circle(fb, xs[i], ys[i], 1.8f, MP_C_WHITE, 255u);
@@ -1724,10 +2592,231 @@ static void we_render_telemetry_forecast(const weather_state_t *st, mp_canvas_t 
             mp_gfx_stroke_circle(fb, xs[i], ys[i], 3.0f, 1.5f, MP_C_ORANGE, 235u);
         }
 
-        /* Time label */
         mp_font_draw_aligned(fb, MP_FONT_SM, cx - 36, 412, 72, MP_ALIGN_CENTER,
                              en ? lbl_en[i] : lbl_zh[i],
                              (i == 0) ? MP_C_ORANGE : WE_C_DIM, 255u);
+    }
+}
+
+/* ── Expandable 12h Rich Forecast Card HUD (y=148..433) ─────────────────── */
+static void we_render_expanded_card(const weather_state_t *st, mp_canvas_t *fb, bool en)
+{
+    uint8_t slot = st->city_idx % WE_CITY_COUNT;
+    const mp_wx_sample_t *s = &st->wx.slots[slot];
+    mp_wx_net_state_t ns = st->wx.state[slot];
+    const bool is_pick = (slot == MP_WX_SLOT_PICK && st->pick_active);
+
+    /* Subtle dim across globe viewport so card & rounded corners sit seamlessly */
+    mp_gfx_dim_rect(fb, 0, WE_VIEW_Y0, fb->width, WE_VIEW_Y1 - WE_VIEW_Y0, 104u);
+
+    /* Elevated OLED dark card shell */
+    mp_gfx_fill_round_rect(fb, WE_CARD_X0, WE_CARD_Y0, WE_CARD_W, WE_CARD_H, 16, WE_C_CARD_BG);
+    mp_gfx_stroke_round_rect(fb, WE_CARD_X0, WE_CARD_Y0, WE_CARD_W, WE_CARD_H, 16, 1,
+                             is_pick ? WE_C_SKY : WE_C_RAIL_BORDER, is_pick ? 140u : 220u);
+
+    /* Top grab pill */
+    mp_gfx_fill_round_rect(fb, 220, WE_CARD_Y0 + 6, 40, 3, 1, WE_C_RAIL_BORDER);
+
+    /* Row 1: Place name + collapse chevron + coords / elevation / UTC offset */
+    const char *cname = we_slot_name(st, slot, en);
+    mp_font_draw_ellipsized(fb, MP_FONT_BODY, 28, WE_CARD_Y0 + 13, 368, MP_ALIGN_LEFT,
+                            cname, WE_C_INK);
+
+    /* Crisp vector downward chevron collapse affordance (x=442, y=174) */
+    mp_gfx_line(fb, 434.0f, (float)(WE_CARD_Y0 + 23), 442.0f, (float)(WE_CARD_Y0 + 30), 2.0f, WE_C_SEC, 235u);
+    mp_gfx_line(fb, 442.0f, (float)(WE_CARD_Y0 + 30), 450.0f, (float)(WE_CARD_Y0 + 23), 2.0f, WE_C_SEC, 235u);
+
+    float lat = 0.0f, lon = 0.0f;
+    we_slot_coords(st, slot, &lat, &lon, NULL, NULL);
+    char coord_str[32];
+    mp_we_format_coords(lat, lon, coord_str, sizeof(coord_str));
+
+    char elev_str[24] = "";
+    if (s->valid && s->has_elevation) {
+        snprintf(elev_str, sizeof(elev_str), en ? " · %dm" : " · 海拔%dm", (int)s->elevation_m);
+    }
+    char utc_str[24] = "";
+    if (s->valid && s->has_utc_offset) {
+        int32_t off = s->utc_offset_s;
+        char sign = (off >= 0) ? '+' : '-';
+        int32_t aoff = (off >= 0) ? off : -off;
+        int hrs = (int)(aoff / 3600);
+        int mins = (int)((aoff % 3600) / 60);
+        if (mins > 0) snprintf(utc_str, sizeof(utc_str), " · UTC%c%d:%02d", sign, hrs, mins);
+        else          snprintf(utc_str, sizeof(utc_str), " · UTC%c%d", sign, hrs);
+    }
+    char meta[88];
+    snprintf(meta, sizeof(meta), "%s%s%s", coord_str, elev_str, utc_str);
+    mp_font_draw_ellipsized(fb, MP_FONT_SM, 28, WE_CARD_Y0 + 42, 424, MP_ALIGN_LEFT,
+                            meta, WE_C_SEC);
+
+    mp_gfx_hline(fb, 24, WE_CARD_Y0 + 66, 432, WE_C_HAIRLINE_SUB, 240u);
+
+    /* Row 2: Hero MP_FONT_DISP_48 temp + weather icon + condition/feels/cloud% */
+    char tbuf[24];
+    if (s->valid) snprintf(tbuf, sizeof(tbuf), "%d°", (int)s->temp_c);
+    else snprintf(tbuf, sizeof(tbuf), "--°");
+    mp_font_draw(fb, MP_FONT_DISP_48, 28, WE_CARD_Y0 + 69, tbuf,
+                 s->valid ? WE_C_INK : WE_C_DIM, 255u);
+    int tw = mp_font_measure(MP_FONT_DISP_48, tbuf);
+    int ix = 28 + tw + 24;
+    if (ix < 130) ix = 130;
+    if (ix > 176) ix = 176;
+    if (s->valid) {
+        we_draw_wx_icon(fb, (float)ix, (float)(WE_CARD_Y0 + 96), 1.15f, s->kind);
+    }
+
+    int rx = ix + 24;
+    int rw = 454 - rx;
+    char l1[56], l2[56];
+    uint16_t l1_col = WE_C_INK;
+    if (s->valid) {
+        const char *cond = mp_wx_cond_text(s->wmo_code, s->is_day, en);
+        snprintf(l1, sizeof(l1), en ? "%s · Feels %d°" : "%s · 体感 %d°",
+                 cond, (int)s->feels_c);
+    } else if (ns == MP_WX_NET_OFFLINE) {
+        snprintf(l1, sizeof(l1), "%s", en ? "Offline" : "未联网");
+        l1_col = WE_C_DIM;
+    } else if (ns == MP_WX_NET_ERROR) {
+        snprintf(l1, sizeof(l1), "%s", en ? "Fetch failed · tap retry" : "获取失败 · 点重试");
+        l1_col = MP_C_ERR;
+    } else {
+        snprintf(l1, sizeof(l1), "%s", en ? "Syncing live weather..." : "正在获取实时天气...");
+        l1_col = WE_C_SKY;
+    }
+    mp_font_draw_ellipsized(fb, MP_FONT_SM, rx, WE_CARD_Y0 + 75, rw, MP_ALIGN_RIGHT, l1, l1_col);
+
+    if (s->valid && s->has_cloud) {
+        snprintf(l2, sizeof(l2), en ? "Cloud %u%%" : "云量 %u%%", (unsigned)s->cloud_pct);
+    } else {
+        snprintf(l2, sizeof(l2), "%s", en ? "Cloud --" : "云量 --");
+    }
+    mp_font_draw_ellipsized(fb, MP_FONT_SM, rx, WE_CARD_Y0 + 99, rw, MP_ALIGN_RIGHT, l2, WE_C_SEC);
+
+    mp_gfx_hline(fb, 24, WE_CARD_Y0 + 127, 432, WE_C_HAIRLINE_SUB, 240u);
+
+    /* Row 3: 4-column metrics (Humidity | Wind km/h | AQI | UV) */
+    const int my_lbl = WE_CARD_Y0 + 133;
+    const int my_val = WE_CARD_Y0 + 153;
+    mp_gfx_vline(fb, 132, my_lbl + 2, 36, WE_C_HAIRLINE_SUB, 220u);
+    mp_gfx_vline(fb, 240, my_lbl + 2, 36, WE_C_HAIRLINE_SUB, 220u);
+    mp_gfx_vline(fb, 348, my_lbl + 2, 36, WE_C_HAIRLINE_SUB, 220u);
+
+    char vbuf[24];
+    /* Col 0: Humidity */
+    mp_font_draw_aligned(fb, MP_FONT_SM, 24, my_lbl, 104, MP_ALIGN_CENTER,
+                         en ? "HUMID" : "湿度", WE_C_DIM, 255u);
+    if (s->valid) snprintf(vbuf, sizeof(vbuf), "%u%%", (unsigned)s->humidity);
+    else snprintf(vbuf, sizeof(vbuf), "--");
+    mp_font_draw_aligned(fb, MP_FONT_SM, 24, my_val, 104, MP_ALIGN_CENTER,
+                         vbuf, s->valid ? WE_C_INK : WE_C_DIM, 255u);
+
+    /* Col 1: Wind km/h */
+    mp_font_draw_aligned(fb, MP_FONT_SM, 134, my_lbl, 104, MP_ALIGN_CENTER,
+                         en ? "WIND" : "风速", WE_C_DIM, 255u);
+    if (s->valid) snprintf(vbuf, sizeof(vbuf), "%u km/h", (unsigned)s->wind_kmh);
+    else snprintf(vbuf, sizeof(vbuf), "--");
+    mp_font_draw_aligned(fb, MP_FONT_SM, 134, my_val, 104, MP_ALIGN_CENTER,
+                         vbuf, s->valid ? WE_C_INK : WE_C_DIM, 255u);
+
+    /* Col 2: AQI */
+    mp_font_draw_aligned(fb, MP_FONT_SM, 242, my_lbl, 104, MP_ALIGN_CENTER,
+                         "AQI", WE_C_DIM, 255u);
+    uint16_t aqi_col = WE_C_DIM;
+    if (s->valid && s->has_aqi) {
+        const char *albl;
+        if (s->aqi <= 50u)       { albl = en ? "OK" : "优";   aqi_col = MP_C_OK; }
+        else if (s->aqi <= 100u) { albl = en ? "Mod" : "良";  aqi_col = MP_C_WARN; }
+        else if (s->aqi <= 150u) { albl = en ? "USG" : "轻";  aqi_col = MP_C_ORANGE; }
+        else                     { albl = en ? "Poor" : "差"; aqi_col = MP_C_ERR; }
+        snprintf(vbuf, sizeof(vbuf), "%u %s", (unsigned)s->aqi, albl);
+    } else {
+        snprintf(vbuf, sizeof(vbuf), "--");
+    }
+    mp_font_draw_aligned(fb, MP_FONT_SM, 242, my_val, 104, MP_ALIGN_CENTER, vbuf, aqi_col, 255u);
+
+    /* Col 3: UV */
+    const char *uv_zh[4] = {"低", "弱", "中", "强"};
+    const char *uv_en[4] = {"Low", "Low", "Mod", "High"};
+    const uint16_t uv_col[4] = {MP_C_OK, MP_C_OK, MP_C_WARN, MP_C_ORANGE};
+    mp_font_draw_aligned(fb, MP_FONT_SM, 350, my_lbl, 104, MP_ALIGN_CENTER,
+                         en ? "UV" : "紫外", WE_C_DIM, 255u);
+    if (s->valid && s->has_uv) {
+        uint8_t uvi = (s->uv_lvl < 4u) ? s->uv_lvl : 3u;
+        mp_font_draw_aligned(fb, MP_FONT_SM, 350, my_val, 104, MP_ALIGN_CENTER,
+                             en ? uv_en[uvi] : uv_zh[uvi], uv_col[uvi], 255u);
+    } else {
+        mp_font_draw_aligned(fb, MP_FONT_SM, 350, my_val, 104, MP_ALIGN_CENTER,
+                             "--", WE_C_DIM, 255u);
+    }
+
+    mp_gfx_hline(fb, 24, WE_CARD_Y0 + 180, 432, WE_C_HAIRLINE_SUB, 240u);
+
+    /* Row 4: Taller 12h Forecast Chart (y = 334..428) */
+    if (!s->valid || !s->has_forecast) {
+        const char *msg;
+        uint16_t col = WE_C_SEC;
+        if (ns == MP_WX_NET_OFFLINE) {
+            msg = en ? "Offline · no 12h forecast" : "未联网 · 暂无 12 小时预报";
+            col = WE_C_DIM;
+        } else if (ns == MP_WX_NET_ERROR) {
+            msg = en ? "Forecast unavailable · tap retry" : "预报获取失败 · 点重试";
+            col = MP_C_ERR;
+        } else {
+            msg = en ? "Loading 12h forecast..." : "正在加载 12 小时预报...";
+            col = WE_C_SKY;
+        }
+        mp_font_draw_aligned(fb, MP_FONT_SM, 24, WE_CARD_Y0 + 224, 432, MP_ALIGN_CENTER,
+                             msg, col, 255u);
+        return;
+    }
+
+    const char *lbl_zh[5] = {"现在", "+3h", "+6h", "+9h", "+12h"};
+    const char *lbl_en[5] = {"Now", "+3h", "+6h", "+9h", "+12h"};
+    int t_min = s->fc_temp[0], t_max = s->fc_temp[0];
+    for (int i = 1; i < 5; ++i) {
+        if (s->fc_temp[i] < t_min) t_min = s->fc_temp[i];
+        if (s->fc_temp[i] > t_max) t_max = s->fc_temp[i];
+    }
+    int span = t_max - t_min;
+    if (span < 3) span = 3;
+
+    const float base_y = (float)(WE_CARD_Y0 + 250); /* y=398 */
+    mp_gfx_hline(fb, 36, (int)base_y, 408, WE_C_HAIRLINE_SUB, 200u);
+
+    float xs[5], ys[5];
+    for (int i = 0; i < 5; ++i) {
+        xs[i] = 60.0f + (float)i * 90.0f;
+        float norm = (float)(s->fc_temp[i] - t_min) / (float)span;
+        ys[i] = base_y - 4.0f - norm * 30.0f; /* 30px vertical curve amplitude */
+    }
+
+    const uint16_t line_col = is_pick ? WE_C_SKY : MP_C_ORANGE;
+    for (int i = 0; i < 4; ++i) {
+        mp_gfx_line(fb, xs[i], ys[i], xs[i + 1], ys[i + 1], 2.2f, line_col, 235u);
+    }
+
+    for (int i = 0; i < 5; ++i) {
+        int cx = (int)xs[i];
+        /* Vertical tick to baseline */
+        mp_gfx_vline(fb, cx, (int)ys[i] + 4, (int)(base_y - ys[i]) - 4, WE_C_HAIRLINE, 160u);
+        /* Mini icon + temperature */
+        we_draw_wx_icon(fb, xs[i] - 18.0f, (float)(WE_CARD_Y0 + 198), 0.60f, (we_wx_kind_t)s->fc_wx[i]);
+        snprintf(vbuf, sizeof(vbuf), "%d°", (int)s->fc_temp[i]);
+        mp_font_draw(fb, MP_FONT_SM, cx - 3, WE_CARD_Y0 + 189, vbuf,
+                     (i == 0) ? WE_C_INK : WE_C_SEC, 255u);
+        /* Curve node */
+        if (i == 0) {
+            mp_gfx_fill_circle(fb, xs[i], ys[i], 4.5f, line_col, 255u);
+            mp_gfx_fill_circle(fb, xs[i], ys[i], 1.8f, MP_C_WHITE, 255u);
+        } else {
+            mp_gfx_fill_circle(fb, xs[i], ys[i], 3.2f, WE_C_CARD_BG, 255u);
+            mp_gfx_stroke_circle(fb, xs[i], ys[i], 3.2f, 1.5f, line_col, 235u);
+        }
+        /* Time label */
+        mp_font_draw_aligned(fb, MP_FONT_SM, cx - 36, WE_CARD_Y0 + 258, 72, MP_ALIGN_CENTER,
+                             en ? lbl_en[i] : lbl_zh[i],
+                             (i == 0) ? line_col : WE_C_DIM, 255u);
     }
 }
 
@@ -1745,20 +2834,24 @@ static void we_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
     mp_canvas_clear(fb, WE_C_BG);
     we_render_stars(st, fb, ctx->now_ms);
     we_render_globe_sphere(st, fb, raw_c1, raw_c2);
+    we_render_graticule(st, fb);
     we_render_beacons_static(st, fb);
     we_render_beacon_active(st, fb, en);
+    we_render_zoom_rail(st, fb);
 #else
     const int vw = fb->width;
     const int vh = WE_VIEW_Y1 - WE_VIEW_Y0;
+    const int16_t zoom_q100 = (int16_t)(st->zoom * 100.0f + 0.5f);
     const bool chrome_same = fb->preserved && st->chrome_valid &&
         st->c_city == st->city_idx && st->c_fc == st->forecast_mode &&
-        st->c_zoom == st->zoom_2x && st->c_light == st->light_mode &&
-        st->c_press == st->press_id && st->c_en == en &&
-        st->c_wx_seq == st->wx.seq && st->c_geo_seq == st->geo_seq;
-    const float tgt_r = st->zoom_2x ? WE_GLOBE_R_ZOOM : WE_GLOBE_R_NORM;
-    const bool still = !st->dragging && !st->slewing &&
+        st->c_card == st->card_expanded && st->c_zoom_q100 == zoom_q100 &&
+        st->c_light == st->light_mode && st->c_press == st->press_id &&
+        st->c_rail == st->rail_press && st->c_en == en &&
+        st->c_wx_seq == st->wx.seq && st->c_geo_seq == st->geo_seq &&
+        st->c_pick_seq == st->pick_seq;
+    const bool still = !st->dragging && !st->slewing && !st->pinching &&
                        st->vel_lon == 0.0f && st->vel_lat == 0.0f &&
-                       fabsf(st->cur_radius - tgt_r) < 0.01f;
+                       fabsf(st->zoom - st->tgt_zoom) < 0.002f;
     /* 1/16 cloud texel (~0.55 px on screen, ~8.8 Hz) keeps drift sub-pixel smooth while caching. */
     const uint32_t cq = raw_c1 >> 4;
     const uint32_t c_off1 = still ? (cq << 4) : raw_c1;
@@ -1769,15 +2862,20 @@ static void we_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
         st->g_r == st->cur_radius && st->g_cy == st->cur_cy &&
         st->g_sx == st->sun_x && st->g_sy == st->sun_y && st->g_sz == st->sun_z &&
         st->g_cq == cq && st->g_light == st->light_mode &&
-        st->g_city == st->city_idx && st->g_zoom == st->zoom_2x &&
-        st->g_cloud_q8 == st->cloud_scale_q8 && st->g_geo_seq == st->geo_seq;
+        st->g_city == st->city_idx && st->g_cloud_q8 == st->cloud_scale_q8 &&
+        st->g_geo_seq == st->geo_seq && st->g_pick_seq == st->pick_seq;
+
+    /* When expanded card is stationary and chrome is unchanged, skip globe redraw over card. */
+    if (st->card_expanded && chrome_same && globe_hit) {
+        return;
+    }
 
     if (!chrome_same) {
         mp_canvas_clear(fb, WE_C_BG);
     }
 
     if (globe_hit) {
-        if (chrome_same && st->pbx0 < st->pbx1 && st->pby0 < st->pby1) {
+        if (chrome_same && !st->card_expanded && st->pbx0 < st->pbx1 && st->pby0 < st->pby1) {
             int rw = st->pbx1 - st->pbx0;
             for (int y = st->pby0; y < st->pby1; ++y) {
                 memcpy(fb->pixels + y * vw + st->pbx0,
@@ -1802,6 +2900,7 @@ static void we_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
             mp_gfx_fill_rect(fb, 0, WE_VIEW_Y0, vw, vh, WE_C_BG);
         }
         we_render_globe_sphere(st, fb, c_off1, c_off2);
+        we_render_graticule(st, fb);
         we_render_beacons_static(st, fb);
         if (still && vw == 480) {
             if (!st->globe_cache) {
@@ -1820,8 +2919,8 @@ static void we_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
                 st->g_r = st->cur_radius; st->g_cy = st->cur_cy;
                 st->g_sx = st->sun_x; st->g_sy = st->sun_y; st->g_sz = st->sun_z;
                 st->g_cq = cq; st->g_light = st->light_mode;
-                st->g_city = st->city_idx; st->g_zoom = st->zoom_2x;
-                st->g_cloud_q8 = st->cloud_scale_q8; st->g_geo_seq = st->geo_seq;
+                st->g_city = st->city_idx; st->g_cloud_q8 = st->cloud_scale_q8;
+                st->g_geo_seq = st->geo_seq; st->g_pick_seq = st->pick_seq;
             }
         } else {
             st->globe_valid = false;
@@ -1830,17 +2929,17 @@ static void we_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
         st->g_star_tick = star_tick;
     }
 
-    /* Record active beacon bbox (pulsing rings + leader label or far-side rim marker). */
+    /* Record active beacon bbox (pulsing rings + auto-flipped leader label). */
     {
         float avx, avy, avz;
         we_project_city(st, st->city_idx, &avx, &avy, &avz);
         if (avz > 0.02f) {
             int bsx = (int)(WE_GLOBE_CX + avx * st->cur_radius);
             int bsy = (int)(st->cur_cy - avy * st->cur_radius);
-            st->pbx0 = (int16_t)mp_clampi(bsx - 32, 0, vw);
-            st->pbx1 = (int16_t)mp_clampi(bsx + 184, 0, vw);
-            st->pby0 = (int16_t)mp_clampi(bsy - 32, WE_VIEW_Y0, WE_VIEW_Y1);
-            st->pby1 = (int16_t)mp_clampi(bsy + 32, WE_VIEW_Y0, WE_VIEW_Y1);
+            st->pbx0 = (int16_t)mp_clampi(bsx - 216, 0, vw);
+            st->pbx1 = (int16_t)mp_clampi(bsx + 216, 0, vw);
+            st->pby0 = (int16_t)mp_clampi(bsy - 34, WE_VIEW_Y0, WE_VIEW_Y1);
+            st->pby1 = (int16_t)mp_clampi(bsy + 34, WE_VIEW_Y0, WE_VIEW_Y1);
         } else {
             float plen = mp_sqrtf(avx * avx + avy * avy);
             if (plen > 0.01f) {
@@ -1856,29 +2955,36 @@ static void we_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
         }
     }
     we_render_beacon_active(st, fb, en);
+    we_render_zoom_rail(st, fb);
 
-    if (chrome_same) return;
+    if (chrome_same) {
+        if (st->card_expanded) {
+            we_render_expanded_card(st, fb, en);
+        }
+        return;
+    }
     st->chrome_valid = true;
     st->c_city = st->city_idx;
     st->c_fc = st->forecast_mode;
-    st->c_zoom = st->zoom_2x;
+    st->c_card = st->card_expanded;
+    st->c_zoom_q100 = zoom_q100;
     st->c_light = st->light_mode;
     st->c_press = st->press_id;
+    st->c_rail = st->rail_press;
     st->c_en = en;
     st->c_wx_seq = st->wx.seq;
     st->c_geo_seq = st->geo_seq;
+    st->c_pick_seq = st->pick_seq;
 #endif
 
     /* 2. Slim Flat Top Bar (y=12..44, hairline at y=48, R60 safe) */
-    int16_t lat_disp = 0, lon_disp = 0;
-    we_slot_coords(st, st->city_idx, NULL, NULL, &lat_disp, &lon_disp);
+    float lat_f = 0.0f, lon_f = 0.0f;
+    we_slot_coords(st, st->city_idx, &lat_f, &lon_f, NULL, NULL);
+    char coord_fmt[32];
+    mp_we_format_coords(lat_f, lon_f, coord_fmt, sizeof(coord_fmt));
     char hdr_coord[48];
-    int abs_lat = (lat_disp < 0) ? -lat_disp : lat_disp;
-    int abs_lon = (lon_disp < 0) ? -lon_disp : lon_disp;
-    char ns = (lat_disp >= 0) ? 'N' : 'S';
-    char ew = (lon_disp >= 0) ? 'E' : 'W';
+    snprintf(hdr_coord, sizeof(hdr_coord), "· %s", coord_fmt);
     const char *cname = we_slot_name(st, st->city_idx, en);
-    snprintf(hdr_coord, sizeof(hdr_coord), "· %d°%c %d°%c", abs_lat, ns, abs_lon, ew);
 
     /* Top-right status badge + crisp weather glyph + temperature */
     const mp_wx_sample_t *s = &st->wx.slots[st->city_idx];
@@ -1913,30 +3019,37 @@ static void we_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
 
     mp_gfx_hline(fb, 20, WE_HDR_LINE_Y, 440, WE_C_HAIRLINE, 255u);
 
-    /* 3. Lower Integrated Weather Telemetry Strip (y=366..432) */
-    mp_gfx_hline(fb, 20, WE_STRIP_LINE_Y, 440, WE_C_HAIRLINE, 255u);
-    if (st->forecast_mode) {
-        we_render_telemetry_forecast(st, fb, en);
+    /* 3. Expanded 12h Forecast Card OR Compact Telemetry Strip (y=366..432) */
+    if (st->card_expanded) {
+        we_render_expanded_card(st, fb, en);
     } else {
-        we_render_telemetry_live(st, fb, en);
+        mp_gfx_hline(fb, 20, WE_STRIP_LINE_Y, 440, WE_C_HAIRLINE, 255u);
+        if (st->forecast_mode) {
+            we_render_telemetry_forecast(st, fb, en);
+        } else {
+            we_render_telemetry_live(st, fb, en);
+        }
     }
 
-    /* 4. Slim Flat Bottom Action Bar (y=434..470, 1px top hairline, R60 safe) */
+    /* 4. Slim Flat Bottom Action Bar (y=434..470, 4 existing hitboxes preserved) */
     mp_gfx_hline(fb, 28, WE_BAR_LINE_Y, 424, WE_C_HAIRLINE, 255u);
     mp_gfx_vline(fb, 136, WE_BAR_LINE_Y + 10, 14, WE_C_HAIRLINE_SUB, 220u);
     mp_gfx_vline(fb, 240, WE_BAR_LINE_Y + 10, 14, WE_C_HAIRLINE_SUB, 220u);
     mp_gfx_vline(fb, 344, WE_BAR_LINE_Y + 10, 14, WE_C_HAIRLINE_SUB, 220u);
 
+    char zoom_lbl[16];
+    int bz10 = mp_clampi((int)(st->zoom * 10.0f + 0.5f), 10, 99);
+    snprintf(zoom_lbl, sizeof(zoom_lbl), "%d.%d×", bz10 / 10, bz10 % 10);
     const char *btn_lbl[4] = {
         en ? "City" : "切换城市",
         st->forecast_mode ? (en ? "Live" : "实况") : (en ? "Forecast" : "预报"),
-        en ? "2× Zoom" : "2× 放大",
+        zoom_lbl,
         en ? "Day/Night" : "昼夜切换",
     };
     const bool btn_active[4] = {
         false,
         st->forecast_mode,
-        st->zoom_2x,
+        st->zoom > 1.05f,
         st->light_mode != 0u,
     };
 
@@ -1965,7 +3078,7 @@ const mp_app_desc_t mp_app_wellness = {
     .icon = MP_ICO_WELLNESS,
     .page = 1,
     .slot = 1,
-    .flags = 0,
+    .flags = MP_APP_FLAG_PINCH,
     .state_size = sizeof(weather_state_t),
     .session_tab = we_session_tab,
     .on_enter = we_enter,
@@ -1973,4 +3086,5 @@ const mp_app_desc_t mp_app_wellness = {
     .on_input = we_input,
     .on_tick = we_tick,
     .on_render = we_render,
+    .on_back = we_on_back,
 };

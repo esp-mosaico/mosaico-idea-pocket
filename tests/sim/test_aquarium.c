@@ -65,6 +65,64 @@ int main(void)
     printf("Mean fish x: %.1f -> %.1f -> %.1f\n", start, right, left);
     assert(right > start + 30 && left < start - 30);
     assert(tank.follow_s > 0 && tank.flee_s == 0);
+    /* A4: Non-reef styles (e.g. AQ_KOI, AQ_DEEP) never inflate heroes[4] as a pufferfish,
+     * and tapping heroes[4] triggers dart/ripple (+ angler sparks in AQ_DEEP) without eating feeding taps. */
+    assert(tank.style == AQ_KOI);
+    sensors.az_g = 1.6f;
+    aq_tick(&ctx, &tank, 32);
+    assert(tank.follow_s == 0 && tank.flee_s > 0 && tank.heroes[4].puff_ms == 0);
+    sensors.az_g = 1;
+    for (int i = 0; i < 70; ++i)
+        aq_tick(&ctx, &tank, 32);
+    assert(!tank.flee_s && !tank.burst_cd_ms && !tank.heroes[4].puff_ms);
+
+    /* Tap heroes[4] in AQ_KOI -> darts + drops food pellets, zero puffer inflation */
+    memset(tank.pellets, 0, sizeof(tank.pellets));
+    tank.heroes[4].dart_t = 0.0f;
+    aq_input(&ctx, &tank, &(mp_input_evt_t){
+        .type = MP_INP_TAP,
+        .x = (int16_t)tank.heroes[4].x,
+        .y = (int16_t)tank.heroes[4].y,
+        .now_ms = ctx.now_ms + 50
+    });
+    assert(tank.heroes[4].puff_ms == 0 && tank.heroes[4].dart_t > 0.0f);
+    int koi_pellets = 0;
+    for (int i = 0; i < AQ_PELLET_MAX; ++i) if (tank.pellets[i].active) ++koi_pellets;
+    assert(koi_pellets >= 3);
+
+    /* Tap heroes[4] in AQ_DEEP -> angler lantern sparks + dart + drops food, zero puffer inflation */
+    aq_select_style(&ctx, &tank, AQ_DEEP);
+    memset(tank.pellets, 0, sizeof(tank.pellets));
+    memset(tank.sparks, 0, sizeof(tank.sparks));
+    tank.heroes[4].dart_t = 0.0f;
+    aq_input(&ctx, &tank, &(mp_input_evt_t){
+        .type = MP_INP_TAP,
+        .x = (int16_t)tank.heroes[4].x,
+        .y = (int16_t)tank.heroes[4].y,
+        .now_ms = ctx.now_ms + 100
+    });
+    assert(tank.heroes[4].puff_ms == 0 && tank.heroes[4].dart_t > 0.0f);
+    int deep_sparks = 0, deep_pellets = 0;
+    for (int i = 0; i < AQ_SPARK_MAX; ++i) if (tank.sparks[i].active) ++deep_sparks;
+    for (int i = 0; i < AQ_PELLET_MAX; ++i) if (tank.pellets[i].active) ++deep_pellets;
+    assert(deep_sparks >= 8 && deep_pellets >= 3);
+
+    /* Switch to AQ_REEF -> tapping heroes[4] inflates puffer and shockwave inflates puffer */
+    aq_select_style(&ctx, &tank, AQ_REEF);
+    memset(tank.pellets, 0, sizeof(tank.pellets));
+    aq_input(&ctx, &tank, &(mp_input_evt_t){
+        .type = MP_INP_TAP,
+        .x = (int16_t)tank.heroes[4].x,
+        .y = (int16_t)tank.heroes[4].y,
+        .now_ms = ctx.now_ms + 150
+    });
+    assert(tank.heroes[4].puff_ms > 0);
+    int reef_pellets = 0;
+    for (int i = 0; i < AQ_PELLET_MAX; ++i) if (tank.pellets[i].active) ++reef_pellets;
+    assert(reef_pellets == 0);
+    for (int i = 0; i < 110; ++i)
+        aq_tick(&ctx, &tank, 32);
+    assert(tank.heroes[4].puff_ms == 0);
     sensors.az_g = 1.6f;
     aq_tick(&ctx, &tank, 32);
     assert(tank.follow_s == 0 && tank.flee_s > 0 && tank.heroes[4].puff_ms > 0);
@@ -72,6 +130,7 @@ int main(void)
     for (int i = 0; i < 70; ++i)
         aq_tick(&ctx, &tank, 32);
     assert(!tank.flee_s && !tank.burst_cd_ms && !tank.heroes[4].puff_ms);
+    aq_select_style(&ctx, &tank, AQ_KOI);
     aq_input(&ctx, &tank, &(mp_input_evt_t){.type = MP_INP_IMU_SHAKE});
     assert(tank.flee_s > 0 && tank.burst_cd_ms);
     aq_exit(&ctx, &tank);

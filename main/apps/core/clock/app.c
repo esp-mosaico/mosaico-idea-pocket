@@ -72,6 +72,9 @@ static void clk_exit(mp_ctx_t *ctx, void *state)
     st->drag_plate = -1;
     st->drag_moved = false;
     st->dial_dragging = false;
+    st->world_scrubbing = false;
+    st->world_scrub_moved = false;
+    st->world_scrub_direct = false;
 }
 
 static void clk_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
@@ -111,6 +114,23 @@ static void handle_timer_dial(mp_ctx_t *ctx, clock_state_t *st, int x, int y)
         ctx->bg->timer_rem_ms = ctx->bg->timer_total_ms;
         if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
     }
+}
+
+static void clk_apply_world_scrub(mp_ctx_t *ctx, clock_state_t *st, int16_t next_off)
+{
+    next_off = (int16_t)mp_clampi((int)next_off, -720, 720);
+    if (next_off != st->scrub_offset_min) {
+        st->scrub_offset_min = next_off;
+        if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_SOFT);
+    }
+}
+
+static int16_t clk_world_ruler_x_to_off(int x)
+{
+    int rel = mp_clampi(x - WORLD_RULER_X0, 0, WORLD_RULER_W);
+    /* Map [0..WORLD_RULER_W] -> [-24..+24] half-hour detents */
+    int steps = (rel * 48 + WORLD_RULER_W / 2) / WORLD_RULER_W - 24;
+    return (int16_t)(mp_clampi(steps, -24, 24) * 30);
 }
 
 static void clk_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
@@ -165,11 +185,16 @@ static void clk_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         return;
     }
 
-    /* Reserve the rotary dial and alarm plates for direct manipulation. */
+    /* Reserve the rotary dial, alarm plates, and world time scrubber for direct manipulation. */
     if (ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT ||
         ev->type == MP_INP_INTERACT_RIGHT || ev->type == MP_INP_INTERACT_LEFT) {
         bool key = ev->type == MP_INP_INTERACT_RIGHT || ev->type == MP_INP_INTERACT_LEFT;
         int sy = ev->y - ev->dy;
+        if (!key && st->tab == 3u && (st->world_scrub_moved ||
+            (sy >= WORLD_ROW_Y0 && sy < MP_COMPACT_TAB_TOP))) {
+            st->world_scrub_moved = false;
+            return;
+        }
         if (!key && ((st->tab == 2u && sy >= TIMER_CY - 122 && sy <= TIMER_CY + 122) ||
                      (st->tab == 0u && sy >= FLAP_Y && sy < FLAP_Y + FLAP_H))) return;
         int step = ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_INTERACT_RIGHT ? 1 : -1;
@@ -178,6 +203,7 @@ static void clk_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         st->tab = (uint8_t)tab;
         st->drag_plate = -1;
         st->dial_dragging = st->drag_moved = false;
+        st->world_scrubbing = st->world_scrub_moved = st->world_scrub_direct = false;
         return;
     }
 
@@ -233,8 +259,49 @@ static void clk_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         } else if (ev->type == MP_INP_MOVE && st->dial_dragging) {
             handle_timer_dial(ctx, st, ev->x, ev->y);
             return;
-        } else if (ev->type == MP_INP_UP) {
+        } else if (ev->type == MP_INP_UP || ev->type == MP_INP_CANCEL) {
             st->dial_dragging = false;
+            return;
+        }
+    }
+
+    /* Tab 3 Braun 24h Time-Travel Scrubber (±12h in 30-min detents) */
+    if (st->tab == 3u) {
+        if (ev->type == MP_INP_DOWN) {
+            st->world_scrubbing = false;
+            st->world_scrub_moved = false;
+            st->world_scrub_direct = false;
+            if (ev->y >= WORLD_ROW_Y0 && ev->y < MP_COMPACT_TAB_TOP) {
+                bool on_reset = (st->scrub_offset_min != 0 &&
+                                 mp_box_hit(clk_world_reset, ev->x, ev->y));
+                if (!on_reset) {
+                    st->world_scrubbing = true;
+                    st->scrub_start_x = ev->x;
+                    st->scrub_start_off = st->scrub_offset_min;
+                    if (ev->y >= 388) {
+                        st->world_scrub_direct = true;
+                        clk_apply_world_scrub(ctx, st, clk_world_ruler_x_to_off(ev->x));
+                    }
+                }
+            }
+            return;
+        }
+        if (ev->type == MP_INP_MOVE && st->world_scrubbing) {
+            int dx = (int)ev->x - (int)st->scrub_start_x;
+            if (dx > 6 || dx < -6) st->world_scrub_moved = true;
+            if (st->world_scrub_direct) {
+                st->world_scrub_moved = true;
+                clk_apply_world_scrub(ctx, st, clk_world_ruler_x_to_off(ev->x));
+            } else if (st->world_scrub_moved) {
+                int steps = (dx >= 0) ? ((dx + 7) / 14) : ((dx - 7) / 14);
+                clk_apply_world_scrub(ctx, st, (int16_t)((int)st->scrub_start_off + steps * 30));
+            }
+            return;
+        }
+        if (ev->type == MP_INP_UP || ev->type == MP_INP_CANCEL) {
+            st->world_scrubbing = false;
+            st->world_scrub_direct = false;
+            if (ev->type == MP_INP_CANCEL) st->world_scrub_moved = false;
             return;
         }
     }
@@ -244,6 +311,10 @@ static void clk_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     if (ev->type != MP_INP_TAP && !repeat_plate_tap) return;
     if (st->drag_moved) {
         st->drag_moved = false;
+        return;
+    }
+    if (st->tab == 3u && st->world_scrub_moved) {
+        st->world_scrub_moved = false;
         return;
     }
 
@@ -262,6 +333,9 @@ static void clk_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
         st->drag_plate = -1;
         st->drag_moved = false;
         st->dial_dragging = false;
+        st->world_scrubbing = false;
+        st->world_scrub_moved = false;
+        st->world_scrub_direct = false;
         if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         return;
     }
@@ -393,25 +467,39 @@ static void clk_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             mp_audio_sfx(ctx->audio, MP_SFX_TAP);
         }
     } else {
-        /* World GMT 5-row table (y=60..420, 72px/row): tap row 1..3 cycles store city, row 4 cycles extra_city */
-        int row = (ev->y - 60) / 72;
-        if (ev->y >= 60 && row >= 1 && row <= 3) {
-            if (!cfg) return;
-            int slot = row - 1;
-            cfg->world_cities[slot] = (uint8_t)((cfg->world_cities[slot] + 1u) % 12u);
-            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
-            if (ctx->request_save) ctx->request_save(ctx);
-        } else if (ev->y >= 60 && row == 4) {
-            st->extra_city = (uint8_t)((st->extra_city + 1u) % 12u);
-            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
-        } else if (ev->y >= 60 && row == 0) {
-            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
-            if (ctx->toast) {
-                char off[16], msg[48];
-                uint32_t ep = ctx->sensors ? ctx->sensors->epoch_s : 0u;
-                mp_tz_format_offset(mp_tz_current_offset_min(cfg, ep), off, sizeof(off));
-                snprintf(msg, sizeof(msg), ctx->lang_en ? "Local (%s)" : "本地 (%s)", off);
-                ctx->toast(ctx, msg);
+        /* Reset pill (+4.5h · 回此刻) */
+        if (st->scrub_offset_min != 0 && mp_box_hit(clk_world_reset, ev->x, ev->y)) {
+            st->scrub_offset_min = 0;
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
+            mp_audio_sfx(ctx->audio, MP_SFX_TAP);
+            return;
+        }
+        /* Direct tap on 24h Braun scrubber ruler */
+        if (ev->y >= 388 && ev->y < MP_COMPACT_TAB_TOP) {
+            clk_apply_world_scrub(ctx, st, clk_world_ruler_x_to_off(ev->x));
+            return;
+        }
+        /* World GMT 5-row table (y=54..354, 60px/row): tap row 1..3 cycles store city, row 4 cycles extra_city */
+        if (ev->y >= WORLD_ROW_Y0 && ev->y < WORLD_ROW_Y0 + 5 * WORLD_ROW_H) {
+            int row = (ev->y - WORLD_ROW_Y0) / WORLD_ROW_H;
+            if (row >= 1 && row <= 3) {
+                if (!cfg) return;
+                int slot = row - 1;
+                cfg->world_cities[slot] = (uint8_t)((cfg->world_cities[slot] + 1u) % 12u);
+                if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+                if (ctx->request_save) ctx->request_save(ctx);
+            } else if (row == 4) {
+                st->extra_city = (uint8_t)((st->extra_city + 1u) % 12u);
+                if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+            } else if (row == 0) {
+                if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+                if (ctx->toast) {
+                    char off[16], msg[48];
+                    uint32_t ep = ctx->sensors ? ctx->sensors->epoch_s : 0u;
+                    mp_tz_format_offset(mp_tz_current_offset_min(cfg, ep), off, sizeof(off));
+                    snprintf(msg, sizeof(msg), ctx->lang_en ? "Local (%s)" : "本地 (%s)", off);
+                    ctx->toast(ctx, msg);
+                }
             }
         }
     }
@@ -494,6 +582,7 @@ static void save_session(void *dst, const void *state)
     v->press_x = v->press_y = 0;
     v->drag_plate = -1;
     v->dial_dragging = v->drag_moved = false;
+    v->world_scrubbing = v->world_scrub_moved = v->world_scrub_direct = false;
 }
 
 static void restore_session(void *state, const void *src)

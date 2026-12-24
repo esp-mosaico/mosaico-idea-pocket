@@ -69,6 +69,7 @@ typedef struct {
     bool from_recorder;
     bool more_open;
     bool more_pressed;
+    bool had_wifi_before_ap;
     uint8_t share_mode; /* 0=Wi-Fi HTTP/AP, 1=Bluetooth BLE */
     bool fullscreen;    /* Tab 0 fullscreen photo lightbox */
     int photo_idx;
@@ -108,6 +109,12 @@ static void vault_activate_share_mode(vault_state_t *st)
 
 static void start_hotspot(mp_ctx_t *ctx, vault_state_t *st)
 {
+    mp_transfer_status_t cur;
+    mp_hw_transfer_get_status(&cur);
+    if (!cur.ap_active) {
+        st->had_wifi_before_ap = (ctx->sensors &&
+                                  (ctx->sensors->wifi_online || ctx->sensors->wifi_state != 0));
+    }
     bool ok = st->outgoing[0] ? mp_transfer_http_send(st->outgoing) : mp_hw_transfer_wifi_start(true);
     if (!ok && ctx->toast)
         ctx->toast(ctx, ctx->lang_en ? "Hotspot failed. Try again" : "开启热点失败，请重试");
@@ -150,6 +157,7 @@ static void vault_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
     st->outgoing[0] = 0;
     st->from_recorder = false;
     st->more_open = st->more_pressed = false;
+    st->had_wifi_before_ap = false;
     st->share_mode = 0u;
     st->fullscreen = false;
     int count = mp_hw_photo_count();
@@ -561,11 +569,27 @@ static void vault_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
                 if (ev->y >= 346 && ev->y <= 394) {
                     if (ev->x >= 36 && ev->x < 238) {
                         bool want_ap = !ts.ap_active;
+                        if (!want_ap &&
+                            (!ctx->sensors ||
+                             (!ctx->sensors->wifi_online && ctx->sensors->wifi_state == 0 &&
+                              !st->had_wifi_before_ap))) {
+                            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+                            if (ctx->toast) {
+                                ctx->toast(ctx, ctx->lang_en ? "Connect Wi-Fi in Settings first"
+                                                             : "请先在设置中连接 Wi-Fi");
+                            }
+                            return;
+                        }
+                        if (want_ap) {
+                            st->had_wifi_before_ap = (ctx->sensors &&
+                                                      (ctx->sensors->wifi_online || ctx->sensors->wifi_state != 0));
+                        }
                         mp_hw_transfer_wifi_stop();
                         bool ok = mp_hw_transfer_wifi_start(want_ap);
                         if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
                         if (!ok && ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Switch failed" : "切换失败，请重试");
                     } else if (ev->x >= 242 && ev->x <= 444) {
+                        st->had_wifi_before_ap = false;
                         mp_hw_transfer_wifi_stop();
                         if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
                         if (ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Transfer Stopped" : "已停止无线传输");
@@ -581,8 +605,11 @@ static void vault_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
                 }
                 if (ev->y >= 344 && ev->y <= 392 && ev->x >= 40 && ev->x <= 440) {
                     if (ev->x < 240) {
-                        if (!ctx->sensors || !ctx->sensors->wifi_online) {
-                            if (ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Use Scan to Join" : "请使用扫码直连");
+                        if (!ctx->sensors || (!ctx->sensors->wifi_online && ctx->sensors->wifi_state == 0)) {
+                            if (ctx->toast) {
+                                ctx->toast(ctx, ctx->lang_en ? "Connect Wi-Fi in Settings first"
+                                                             : "请先在设置中连接 Wi-Fi");
+                            }
                             return;
                         }
                         bool ok = mp_hw_transfer_wifi_start(false);
@@ -1496,6 +1523,14 @@ static bool vault_mcp_cmd(mp_ctx_t *ctx, void *state, const char *action,
     return false;
 }
 
+static uint8_t vault_session_tab(const void *state)
+{
+    const vault_state_t *st = (const vault_state_t *)state;
+    if (!st) return 0u;
+    if (st->tab < 2u) return st->tab;
+    return (st->return_tab < 2u) ? st->return_tab : 0u;
+}
+
 const mp_app_desc_t mp_app_vault = {
     .id = MP_APP_VAULT,
     .slug = "vault",
@@ -1513,4 +1548,5 @@ const mp_app_desc_t mp_app_vault = {
     .on_render = vault_render,
     .on_back = vault_back,
     .on_mcp_cmd = vault_mcp_cmd,
+    .session_tab = vault_session_tab,
 };

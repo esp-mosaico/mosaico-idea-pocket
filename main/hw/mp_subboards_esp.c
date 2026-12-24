@@ -462,6 +462,12 @@ typedef struct {
     float pub_mag_heading_deg;
     float pub_mag_field_ut;
     float pub_mag_hinge_dz_ut;
+    bool pub_mag0_valid;
+    bool pub_mag1_valid;
+    uint8_t pub_mag_valid_axes;
+    uint8_t pub_mag_overflow_axes;
+    float pub_mag0_x_ut, pub_mag0_y_ut, pub_mag0_z_ut;
+    float pub_mag1_x_ut, pub_mag1_y_ut, pub_mag1_z_ut;
 
     mp_subboard_kind_t pub_slot_left;
     mp_subboard_kind_t pub_slot_right;
@@ -1223,7 +1229,9 @@ static void poll_magnetometers(esp_hw_state_t *hw, TickType_t now)
     }
 
     int32_t samples[BSP_MAGNETOMETER_NUM][3] = { {0, 0, 0}, {0, 0, 0} };
+    bool chip_ok[BSP_MAGNETOMETER_NUM] = { false, false };
     uint8_t valid_axes = 0u;
+    uint8_t overflow_axes = 0u;
 
     for (unsigned i = 0u; i < BSP_MAGNETOMETER_NUM; ++i) {
         if (hw->mag_retry_at[i] != 0 && (int32_t)(now - hw->mag_retry_at[i]) < 0) {
@@ -1242,13 +1250,17 @@ static void poll_magnetometers(esp_hw_state_t *hw, TickType_t now)
             hw->mag_retry_at[i] = now + pdMS_TO_TICKS(HW_MAG_RETRY_MS);
             continue;
         }
+        chip_ok[i] = true;
         samples[i][0] = (int32_t)mag.x;
         samples[i][1] = (int32_t)mag.y;
         samples[i][2] = (int32_t)mag.z;
         /* Handle per-axis overflow (-32768) gracefully without discarding valid axes */
         for (unsigned axis = 0u; axis < 3u; ++axis) {
+            uint8_t bit = (uint8_t)(1u << (3u * i + axis));
             if (samples[i][axis] != (int32_t)BMM150_OVERFLOW_OUTPUT) {
-                valid_axes |= (uint8_t)(1u << (3u * i + axis));
+                valid_axes |= bit;
+            } else {
+                overflow_axes |= bit;
             }
         }
     }
@@ -1300,7 +1312,21 @@ static void poll_magnetometers(esp_hw_state_t *hw, TickType_t now)
     }
 
     portENTER_CRITICAL(&s_hw_mux);
-    hw->pub_mag_valid = mag_ok;
+    hw->pub_mag_valid = mag_ok || chip_ok[0] || chip_ok[1];
+    hw->pub_mag0_valid = chip_ok[0];
+    hw->pub_mag1_valid = chip_ok[1];
+    hw->pub_mag_valid_axes = valid_axes;
+    hw->pub_mag_overflow_axes = overflow_axes;
+    if (chip_ok[0]) {
+        if (valid_axes & 0x01u) hw->pub_mag0_x_ut = (float)samples[0][0];
+        if (valid_axes & 0x02u) hw->pub_mag0_y_ut = (float)samples[0][1];
+        if (valid_axes & 0x04u) hw->pub_mag0_z_ut = (float)samples[0][2];
+    }
+    if (chip_ok[1]) {
+        if (valid_axes & 0x08u) hw->pub_mag1_x_ut = (float)samples[1][0];
+        if (valid_axes & 0x10u) hw->pub_mag1_y_ut = (float)samples[1][1];
+        if (valid_axes & 0x20u) hw->pub_mag1_z_ut = (float)samples[1][2];
+    }
     if (mag_ok) {
         hw->pub_mag_x_ut = mx;
         hw->pub_mag_y_ut = my;
@@ -1752,6 +1778,22 @@ void mp_hw_set_camera_wanted(bool want)
 #endif
 }
 
+uint32_t mp_hw_current_epoch_s(void)
+{
+#ifdef ESP_PLATFORM
+    mosaico_board_clock_snapshot_t clk;
+    if (mosaico_board_clock_snapshot(&clk) && clk.synchronized && clk.unix_time > 0) {
+        return (uint32_t)clk.unix_time;
+    }
+    int64_t ep = atomic_load_explicit(&s_offline_epoch, memory_order_acquire);
+    return (ep > 0) ? (uint32_t)ep : 0u;
+#else
+    if (s_offline_epoch > 0) return (uint32_t)s_offline_epoch;
+    time_t t = time(NULL);
+    return (t > 0) ? (uint32_t)t : 0u;
+#endif
+}
+
 void mp_hw_poll_sensors(mp_shell_t *sh, uint32_t now_ms)
 {
     if (!sh) return;
@@ -1882,6 +1924,16 @@ void mp_hw_poll_sensors(mp_shell_t *sh, uint32_t now_ms)
         sh->sensors.mag_heading_deg = s_hw->pub_mag_heading_deg;
         sh->sensors.mag_field_ut = s_hw->pub_mag_field_ut;
         sh->sensors.mag_hinge_dz_ut = s_hw->pub_mag_hinge_dz_ut;
+        sh->sensors.mag0_valid = s_hw->pub_mag0_valid;
+        sh->sensors.mag1_valid = s_hw->pub_mag1_valid;
+        sh->sensors.mag_valid_axes = s_hw->pub_mag_valid_axes;
+        sh->sensors.mag_overflow_axes = s_hw->pub_mag_overflow_axes;
+        sh->sensors.mag0_x_ut = s_hw->pub_mag0_x_ut;
+        sh->sensors.mag0_y_ut = s_hw->pub_mag0_y_ut;
+        sh->sensors.mag0_z_ut = s_hw->pub_mag0_z_ut;
+        sh->sensors.mag1_x_ut = s_hw->pub_mag1_x_ut;
+        sh->sensors.mag1_y_ut = s_hw->pub_mag1_y_ut;
+        sh->sensors.mag1_z_ut = s_hw->pub_mag1_z_ut;
 
         sh->sensors.slot_left = s_hw->pub_slot_left;
         sh->sensors.slot_right = s_hw->pub_slot_right;
@@ -1939,9 +1991,23 @@ void mp_hw_poll_sensors(mp_shell_t *sh, uint32_t now_ms)
         }
         if (sh->ctx.request_save) sh->ctx.request_save(&sh->ctx);
     }
-    if (mp_media_take_echo_change() && sh->store) {
-        mp_storage_echo_sync_store(sh->store);
-        if (sh->ctx.request_save) sh->ctx.request_save(&sh->ctx);
+    uint8_t imp_mask = mp_media_take_echo_import_mask();
+    if (imp_mask != 0u) {
+        for (int i = 0; i < MP_ECHO_SLOTS; ++i) {
+            if (imp_mask & (uint8_t)(1u << i)) {
+                mp_audio_echo_delete(&sh->audio, i);
+                if (sh->store) {
+                    sh->store->echo_slots[i].hour = sh->sensors.hour % 24u;
+                    sh->store->echo_slots[i].minute = sh->sensors.minute % 60u;
+                    sh->store->echo_slots[i].pitch_mode = 0u;
+                    sh->store->echo_slots[i].repeat_daily = 0u;
+                }
+            }
+        }
+        if (sh->store) {
+            mp_storage_echo_sync_store(sh->store);
+            if (sh->ctx.request_save) sh->ctx.request_save(&sh->ctx);
+        }
     }
     if ((uint32_t)(now_ms - s_http_poll_prev_ms) >= 500u) {
         s_http_poll_prev_ms = now_ms;
@@ -2035,6 +2101,65 @@ bool mp_hw_camera_grab(mp_ctx_t *ctx, const uint16_t **out_rgb565, int *out_w, i
     (void)out_w;
     (void)out_h;
     (void)out_seq;
+    return false;
+#endif
+}
+
+bool mp_hw_camera_copy_latest(mp_ctx_t *ctx, uint16_t *dst_rgb565, size_t cap_pixels,
+                              int *out_w, int *out_h, uint32_t *out_seq)
+{
+    if (!ctx || !dst_rgb565 || cap_pixels == 0u) return false;
+    if (ctx->camera_grab_frame && ctx->camera_grab_frame != mp_hw_camera_grab) {
+        const uint16_t *frame = NULL;
+        int w = 0, h = 0;
+        uint32_t seq = 0u;
+        if (!ctx->camera_grab_frame(ctx, &frame, &w, &h, &seq) ||
+            !frame || w <= 0 || h <= 0 || (size_t)w * (size_t)h > cap_pixels) {
+            return false;
+        }
+        memcpy(dst_rgb565, frame, (size_t)w * (size_t)h * sizeof(uint16_t));
+        if (out_w) *out_w = w;
+        if (out_h) *out_h = h;
+        if (out_seq) *out_seq = seq;
+        return true;
+    }
+#ifdef ESP_PLATFORM
+    if (!ctx->sensors || !ctx->sensors->camera_ready || !ctx->sensors->camera_streaming) return false;
+    const size_t pixels = (size_t)ESP_PREVIEW_W * ESP_PREVIEW_H;
+    if (cap_pixels < pixels) return false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        bool streaming = false;
+        uint8_t idx = 0u;
+        uint32_t seq = 0u;
+        const uint16_t *buf = NULL;
+        portENTER_CRITICAL(&s_hw_mux);
+        esp_hw_state_t *hw = s_hw;
+        if (hw) {
+            streaming = hw->cam_streaming;
+            idx = atomic_load_explicit(&hw->cam_front_idx, memory_order_acquire) & 1u;
+            seq = hw->cam_seq;
+            buf = hw->cam_buf[idx];
+        }
+        portEXIT_CRITICAL(&s_hw_mux);
+        if (!hw || !streaming || !buf || seq == 0u) return false;
+
+        memcpy(dst_rgb565, buf, pixels * sizeof(uint16_t));
+
+        portENTER_CRITICAL(&s_hw_mux);
+        bool still_streaming = (s_hw == hw) && hw->cam_streaming;
+        uint32_t seq_after = (s_hw == hw) ? hw->cam_seq : 0u;
+        portEXIT_CRITICAL(&s_hw_mux);
+        if (!still_streaming) return false;
+        if (seq_after == seq || (attempt == 2 && (uint32_t)(seq_after - seq) <= 1u)) {
+            if (out_w) *out_w = ESP_PREVIEW_W;
+            if (out_h) *out_h = ESP_PREVIEW_H;
+            if (out_seq) *out_seq = seq;
+            return true;
+        }
+    }
+    return false;
+#else
+    (void)out_w; (void)out_h; (void)out_seq;
     return false;
 #endif
 }
@@ -2273,7 +2398,7 @@ bool mp_hw_echo_save(mp_audio_t *a, int slot)
 {
     if (!a || slot < 0 || slot >= MP_ECHO_SLOTS) return false;
     if (mp_storage_is_mounting()) (void)mp_storage_wait_ready(2000u);
-    if (!mp_storage_is_mounted()) return true;
+    if (!mp_storage_is_mounted()) return false;
     uint32_t max_n = (a->rec_cap_samples > 0u) ? a->rec_cap_samples : (MP_AUDIO_RATE * 10u);
     int16_t *tmp = (int16_t *)psram_calloc(max_n, sizeof(int16_t));
     if (!tmp) return false;

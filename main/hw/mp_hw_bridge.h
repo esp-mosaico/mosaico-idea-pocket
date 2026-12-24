@@ -27,6 +27,7 @@ typedef struct {
 void mp_hw_init(mp_shell_t *sh);
 void mp_hw_deinit(void);
 void mp_hw_poll_sensors(mp_shell_t *sh, uint32_t now_ms);
+uint32_t mp_hw_current_epoch_s(void);
 
 /* Vault photo listing & loading (SPI NAND flash on ESP32-S31, local dir/ring on PC sim) */
 int mp_hw_photo_count(void);
@@ -85,6 +86,8 @@ void mp_hw_haptic_pwm(mp_ctx_t *ctx, uint8_t strength_pct);
 void mp_hw_set_interact_leds(mp_ctx_t *ctx, const uint32_t rgb6[6]);
 void mp_hw_send_ir_nec(mp_ctx_t *ctx, uint16_t addr, uint16_t cmd);
 bool mp_hw_camera_grab(mp_ctx_t *ctx, const uint16_t **out_rgb565, int *out_w, int *out_h, uint32_t *out_seq);
+bool mp_hw_camera_copy_latest(mp_ctx_t *ctx, uint16_t *dst_rgb565, size_t cap_pixels,
+                              int *out_w, int *out_h, uint32_t *out_seq);
 bool mp_hw_camera_save(mp_ctx_t *ctx, const uint16_t *rgb565, int w, int h, bool is_sentry, char *out_name, size_t cap);
 bool mp_hw_camera_save_ex(mp_ctx_t *ctx, const uint16_t *rgb565, int w, int h,
                           bool mirror_x, bool is_sentry, char *out_name, size_t cap);

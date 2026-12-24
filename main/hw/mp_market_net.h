@@ -66,9 +66,10 @@ typedef enum {
 } mp_mkt_curve_kind_t;
 
 typedef enum {
-    MP_MKT_REQ_NONE       = 0u,
-    MP_MKT_REQ_QUOTES     = 1u << 0,
-    MP_MKT_REQ_CURVE_MASK = 1u << 1,
+    MP_MKT_REQ_NONE        = 0u,
+    MP_MKT_REQ_QUOTES      = 1u << 0,
+    MP_MKT_REQ_CURVE_MASK  = 1u << 1,
+    MP_MKT_REQ_CURVE_DAILY = 1u << 2,
 } mp_mkt_req_flags_t;
 
 typedef struct {
@@ -115,6 +116,7 @@ typedef struct {
     char date_str[12];   /* e.g. "12-11" */
     char start_hm[8];    /* e.g. "09:30" or "11-09" */
     char end_hm[8];      /* e.g. "15:30" or "12-11" */
+    char pt_labels[MP_MKT_CURVE_MAX_PTS][6]; /* per-point "HH:MM" or "MM-DD" */
 } mp_mkt_curve_t;
 
 typedef struct {
@@ -124,8 +126,10 @@ typedef struct {
     uint32_t quote_seq;  /* Monotonic counter bumped on quote batch arrival */
     uint8_t fresh_mask;  /* Symbols returned in the latest successful batch */
     uint8_t curve_mask;  /* Bit i set when curves[i].count >= 2 */
+    uint8_t daily_curve_mask; /* Bit i set when daily_curves[i].count >= 2 */
     mp_mkt_quote_t quotes[MP_MKT_SYMBOL_COUNT];
     mp_mkt_curve_t curves[MP_MKT_SYMBOL_COUNT];
+    mp_mkt_curve_t daily_curves[MP_MKT_SYMBOL_COUNT];
 } mp_mkt_snapshot_t;
 
 /* Const symbol metadata lookup (returns NULL if idx out of 0..7). */
@@ -144,6 +148,8 @@ bool mp_market_parse_curve_body(const char *body, size_t len,
 /* Asynchronous background fetcher lifecycle (non-blocking for UI thread). */
 void mp_market_net_init(void);
 bool mp_market_net_request(uint32_t req_flags, uint8_t curve_sym_mask, bool wifi_hint_online);
+bool mp_market_net_request_curve_mode(uint8_t curve_sym_mask, mp_mkt_curve_kind_t kind,
+                                      bool wifi_hint_online);
 void mp_market_net_get_snapshot(mp_mkt_snapshot_t *out);
 /* Pass a zero-initialized snapshot or one previously returned by this module. */
 bool mp_market_net_sync(mp_mkt_snapshot_t *out);

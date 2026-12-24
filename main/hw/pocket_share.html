@@ -113,10 +113,7 @@ details button{color:var(--orange);min-height:44px}
 <div id="library"></div>
 </section>
 </main>
-<footer><p id="help">文件通过本地 Wi-Fi 传输。结束后请在 Pocket 上停止快传。</p>
-<details id="bluetooth" hidden><summary>蓝牙下载</summary>
-<p>请在「留声相册 → ⋯ → 从手机接收」中开启蓝牙 BLE。</p>
-<button id="bleBtn">连接 Mosaico Pocket</button><p id="bleLog"></p><div id="bleList"></div></details></footer>
+<footer><p id="help">文件通过本地 Wi-Fi 传输。结束后请在 Pocket 上停止快传。</p></footer>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -124,7 +121,7 @@ let key = location.hash.slice(1);
 const hotspot = location.origin === 'http://192.168.4.1';
 if (key) history.replaceState(null, '', location.pathname);
 addEventListener('hashchange', () => location.reload());
-let catalog, active = 'photos', busy = false, online = false, draft, generation = 0, observer;
+let catalog, active = 'photos', busy = false, online = false, cookieReady = false, draft, generation = 0, observer;
 const links = new Set();
 const fmtKb = bytes => bytes >= 1048576 ? (bytes / 1048576).toFixed(1)+' MB' : Math.ceil(bytes / 1024)+' KB';
 function notice(text, style='') {
@@ -148,17 +145,43 @@ async function api(path, method='GET', body) {
   const control = new AbortController();
   const timer = setTimeout(() => control.abort(), 35000);
   try {
+    let probeCookie = false;
     if (hotspot && !key && path==='list') {
-      const auth = await fetch('/api/session', {method:'POST', mode:'same-origin',
+      const auth = await fetch('/api/session', {method:'POST', mode:'same-origin', credentials:'same-origin',
         headers:{'X-Pocket-Join':'1'}, redirect:'error', cache:'no-store', signal:control.signal});
       if (!auth.ok) throw Error('请先加入 Pocket 热点，再刷新列表。');
       key = await auth.text();
+      probeCookie = true;
     }
     if (!/^[a-f0-9]{32}$/.test(key)) throw Error(scan);
-    const r = await fetch('/api/'+path, {method, body, mode:'same-origin', redirect:'error', cache:'no-store',
-      headers:{'X-Pocket-Key':key}, signal:control.signal});
+    if (!hotspot && !cookieReady && path==='list') {
+      const auth = await fetch('/api/auth', {method:'POST', mode:'same-origin', credentials:'same-origin',
+        headers:{'X-Pocket-Key':key}, redirect:'error', cache:'no-store', signal:control.signal});
+      if (auth.status===403) {
+        connection(false);
+        cookieReady = false;
+        throw Error('链接已失效。'+scan);
+      }
+      if (auth.ok) probeCookie = true;
+    }
+    let r;
+    if (path==='list' && method==='GET' && (probeCookie || cookieReady)) {
+      r = await fetch('/api/list', {method:'GET', mode:'same-origin', credentials:'same-origin',
+        redirect:'error', cache:'no-store', signal:control.signal});
+      if (r.ok) {
+        cookieReady = true;
+      } else if (r.status===403) {
+        cookieReady = false;
+        r = await fetch('/api/list', {method:'GET', mode:'same-origin', credentials:'same-origin',
+          headers:{'X-Pocket-Key':key}, redirect:'error', cache:'no-store', signal:control.signal});
+      }
+    } else {
+      r = await fetch('/api/'+path, {method, body, mode:'same-origin', credentials:'same-origin',
+        redirect:'error', cache:'no-store', headers:{'X-Pocket-Key':key}, signal:control.signal});
+    }
     if (r.status===403) {
       connection(false);
+      cookieReady = false;
       if (hotspot) key='';
       throw Error(hotspot ? '快传已断开，请重新加入热点并刷新列表。' : '链接已失效。'+scan);
     }
@@ -198,20 +221,54 @@ async function imageBytes(file) {
     return data.buffer;
   } finally { URL.revokeObjectURL(url); }
 }
+function decodeAudio(ctx, buf) {
+  return new Promise((resolve, reject) => {
+    try {
+      const p = ctx.decodeAudioData(buf, resolve, reject);
+      if (p && typeof p.then === 'function') p.then(resolve, reject);
+    } catch (e) { reject(e); }
+  });
+}
 async function audioBytes(file) {
   const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-  const decoder = new Offline(1,160000,16000);
-  const source = await decoder.decodeAudioData(await file.arrayBuffer());
-  const frames = Math.min(160000,source.length);
-  if (!frames || source.sampleRate!==16000) throw Error('audio');
-  const data = new DataView(new ArrayBuffer(frames*2));
-  const channels = Array.from({length:source.numberOfChannels},(_,i)=>source.getChannelData(i));
-  for(let i=0;i<frames;i++) {
-    let v = 0;
-    for (const ch of channels) v+=ch[i];
-    data.setInt16(i*2,Math.max(-32768,Math.min(32767,Math.round(v*32768/channels.length))),true);
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = Offline ? new Offline(1, 160, 44100) : (AC ? new AC() : null);
+  if (!ctx) throw Error('audio');
+  try {
+    const src = await decodeAudio(ctx, await file.arrayBuffer());
+    const inRate = src.sampleRate, inLen = src.length, nCh = src.numberOfChannels;
+    if (!inRate || !inLen || !nCh) throw Error('audio');
+    const chs = Array.from({length:nCh}, (_,i) => src.getChannelData(i));
+    const outRate = 16000;
+    const outLen = Math.min(160000, Math.max(1, Math.round(inLen * outRate / inRate)));
+    const data = new DataView(new ArrayBuffer(outLen * 2));
+    if (inRate === outRate) {
+      for (let i=0; i<outLen; i++) {
+        let v = 0;
+        for (let c=0; c<nCh; c++) v += chs[c][i];
+        const s = Math.max(-1, Math.min(1, v / nCh));
+        data.setInt16(i*2, s < 0 ? Math.round(s*32768) : Math.round(s*32767), true);
+      }
+    } else {
+      const ratio = inRate / outRate, last = inLen - 1;
+      for (let i=0; i<outLen; i++) {
+        const pos = i * ratio;
+        const idx = Math.min(last, Math.floor(pos));
+        const frac = pos - idx;
+        const idx1 = idx < last ? idx + 1 : last;
+        let v = 0;
+        for (let c=0; c<nCh; c++) {
+          const ch = chs[c];
+          v += ch[idx] + (ch[idx1] - ch[idx]) * frac;
+        }
+        const s = Math.max(-1, Math.min(1, v / nCh));
+        data.setInt16(i*2, s < 0 ? Math.round(s*32768) : Math.round(s*32767), true);
+      }
+    }
+    return data.buffer;
+  } finally {
+    if (ctx && typeof ctx.close === 'function') { try { await ctx.close(); } catch (_) {} }
   }
-  return data.buffer;
 }
 function wavURL(bytes) {
   const view=new DataView(new ArrayBuffer(44));
@@ -265,7 +322,7 @@ function render() {
   const list = catalog[active];
   if (!list.length) row(grid,'p',photo ? '相册里还没有照片' : '留声机里还没有录音','empty');
   let queue=Promise.resolve();
-  observer=catalog.send || !window.IntersectionObserver ? null : new IntersectionObserver(entries=>{
+  observer=cookieReady || catalog.send || !window.IntersectionObserver ? null : new IntersectionObserver(entries=>{
     for (const e of entries) {
       if (!e.isIntersecting) continue;
       observer.unobserve(e.target);
@@ -296,6 +353,7 @@ function render() {
         finally { lock(false); }
       };
     }
+    let wrapLink = null;
     box.loadMedia=async()=>{
       if (generation!==id) return;
       try {
@@ -304,14 +362,18 @@ function render() {
         if (blob.size!==item.bytes) throw Error('incomplete');
         const url=URL.createObjectURL(blob);
         links.add(url);
+        media.onerror=null;
         media.src=url;
         save.href=url;
         save.download=item.name;
         save.textContent='保存到手机';
-        if(photo && !catalog.send) {
-          const a=document.createElement('a');
-          a.href=url; a.target='_blank'; a.rel='noopener';
-          media.replaceWith(a);a.append(media);
+        if (photo && !catalog.send) {
+          if (wrapLink) { wrapLink.href=url; }
+          else {
+            wrapLink=document.createElement('a');
+            wrapLink.href=url; wrapLink.target='_blank'; wrapLink.rel='noopener';
+            media.replaceWith(wrapLink); wrapLink.append(media);
+          }
         }
       } catch (_) {
         save.textContent='重试';
@@ -319,8 +381,34 @@ function render() {
         save.onclick=e=>{e.preventDefault();save.onclick=null;save.removeAttribute('href');save.textContent='读取中';box.loadMedia();};
       }
     };
-    if (observer) observer.observe(box);
-    else queue=queue.then(()=>box.loadMedia());
+    if (cookieReady) {
+      const direct='/api/'+path;
+      if (photo) {
+        media.loading='lazy';
+        if (!catalog.send) {
+          wrapLink=document.createElement('a');
+          wrapLink.href=direct; wrapLink.target='_blank'; wrapLink.rel='noopener';
+          media.replaceWith(wrapLink); wrapLink.append(media);
+        }
+      } else {
+        media.preload='metadata';
+      }
+      media.onerror=()=>{
+        if (generation!==id) return;
+        media.onerror=null;
+        save.removeAttribute('href');
+        save.textContent='读取中';
+        box.loadMedia();
+      };
+      media.src=direct;
+      save.href=direct+'?dl=1';
+      save.download=item.name;
+      save.textContent='保存到手机';
+    } else if (observer) {
+      observer.observe(box);
+    } else {
+      queue=queue.then(()=>box.loadMedia());
+    }
   }
 }
 async function load(done) {
@@ -337,7 +425,6 @@ async function load(done) {
     document.body.classList.toggle('receive',receive);
     $('upload').hidden=receive;
     $('shortcut').hidden=receive || !hotspot;
-    $('bluetooth').hidden=receive || !navigator.bluetooth;
     $('heading').textContent=receive ? (active==='photos'?'来自 Pocket 的照片':'来自 Pocket 的录音') : '保存在 Pocket';
     $('help').textContent=receive ? '弹窗无法保存时，保持热点连接，在 Safari 或 Chrome 打开 http://192.168.4.1/ 。保存后点 Pocket 上的「完成」。' : '文件通过本地 Wi-Fi 传输。结束后请在 Pocket 上停止快传。';
     connection(true);
@@ -375,42 +462,6 @@ for (const kind of ['photos','echos']) $(kind).onclick=()=>{
   if (kind!==active) { active=kind; render(); }
 };
 $('refresh').onclick=()=>load();
-const SVC='4d500001-504f-434b-4554-5452414e5346',CTL='4d500002-504f-434b-4554-5452414e5346',DAT='4d500003-504f-434b-4554-5452414e5346';
-let bleCtl,bleDat,rxMode='',rxBuf=null,rxName='',rxGot=0,rxTot=0,listChunks=[];
-async function bleConnect(){if(!navigator.bluetooth){$('bleLog').textContent='当前浏览器不支持 Web Bluetooth，请直接使用 Wi-Fi 传输或用 Chrome/Bluefy 打开。';return;}
-try{$('bleLog').textContent='正在搜索 Mosaico-Pocket...';
-const dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Mosaico-Pocket'}],optionalServices:[SVC]});
-const srv=await dev.gatt.connect();const svc=await srv.getPrimaryService(SVC);
-if(bleCtl)bleCtl.removeEventListener('characteristicvaluechanged',onBleCtl);
-if(bleDat)bleDat.removeEventListener('characteristicvaluechanged',onBleDat);
-bleCtl=await svc.getCharacteristic(CTL);bleDat=await svc.getCharacteristic(DAT);
-await bleCtl.startNotifications();await bleDat.startNotifications();
-bleCtl.addEventListener('characteristicvaluechanged',onBleCtl);
-bleDat.addEventListener('characteristicvaluechanged',onBleDat);
-$('bleLog').textContent='蓝牙已连接，正在拉取 NAND 文件清单...';rxMode='list';listChunks=[];
-await bleCtl.writeValue(new TextEncoder().encode('LIST'));
-}catch(e){$('bleLog').textContent='蓝牙连接取消或失败: '+e;}}
-function onBleCtl(ev){const txt=new TextDecoder().decode(ev.target.value);try{const j=JSON.parse(txt);
-if(j.list_done){const raw=new Uint8Array(listChunks.reduce((a,b)=>a+b.length,0));let o=0;for(const c of listChunks){raw.set(c,o);o+=c.length;}
-const d=JSON.parse(new TextDecoder().decode(raw));renderBleList(d);$('bleLog').textContent='已获取蓝牙文件列表（照片 '+d.photos.length+' · 录音 '+d.echos.length+'）';}
-else if(j.ok&&Number.isInteger(j.size)&&j.size>0&&j.size<=1048576&&/^[A-Za-z0-9_-]{1,27}\.(jpg|wav)$/.test(String(j.name||''))){rxMode='file';rxName=j.name;rxTot=j.size;rxGot=0;rxBuf=new Uint8Array(j.size);$('bleLog').textContent='蓝牙接收 '+rxName+' (0/'+rxTot+' B)...';}
-else if(j.ok&&j.size){$('bleLog').textContent='蓝牙拒绝异常文件名或大小';}
-else if(j.done&&rxBuf){if(rxGot!==rxTot){$('bleLog').textContent='蓝牙接收不完整 ('+rxGot+'/'+rxTot+' B)，已放弃';rxBuf=null;return;}const mime=rxName.endsWith('.wav')?'audio/wav':'image/jpeg';const url=URL.createObjectURL(new Blob([rxBuf],{type:mime}));
-const a=document.createElement('a');a.href=url;a.download=rxName;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);$('bleLog').textContent='蓝牙下载完成: '+rxName+' ('+rxTot+' B)';rxBuf=null;}
-else if(j.err){$('bleLog').textContent='蓝牙错误: '+j.err;}}catch(_){}}
-function onBleDat(ev){const v=ev.target.value,u=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
-if(rxMode==='list'){listChunks.push(u.slice(0));}
-else if(rxMode==='file'&&rxBuf&&u.length>4){const off=(u[0]|(u[1]<<8)|(u[2]<<16)|(u[3]<<24))>>>0;const pl=u.subarray(4);
-if(off+pl.length<=rxBuf.length){rxBuf.set(pl,off);rxGot+=pl.length;$('bleLog').textContent='蓝牙接收 '+rxName+': '+Math.min(100,Math.round(rxGot*100/rxTot))+'%';}}}
-function renderBleList(d){const items=[...d.photos.map(p=>({k:'P',n:String(p.name),s:p.bytes})),...d.echos.map(e=>({k:'E',n:String(e.name),s:e.bytes}))];
-const root=$('bleList');root.textContent='';
-if(!items.length){root.textContent='NAND 暂无文件';return;}
-for(const x of items){const row=document.createElement('div');row.className='meta';row.style.cssText='padding:8px 0;border-top:1px solid var(--line)';
-const sp=document.createElement('span');sp.textContent=`${x.n} (${fmtKb(x.s)})`;
-const btn=document.createElement('button');btn.textContent='蓝牙下载';btn.style.cssText='flex:0 0 auto;padding:6px 12px;min-height:34px;border-radius:10px;background:var(--orange);color:#161719;font-weight:600;font-size:13px';
-btn.addEventListener('click',()=>bleGet(x.k,x.n));row.append(sp,btn);root.appendChild(row);}}
-async function bleGet(k,n){if(!bleCtl)return;await bleCtl.writeValue(new TextEncoder().encode('GET '+k+':'+n));}
-$('bleBtn').addEventListener('click',bleConnect);
 load();
 </script>
 </body>

@@ -89,10 +89,21 @@ bool mp_storage_photo_import(const uint16_t *rgb565, int w, int h, uint32_t epoc
 bool mp_storage_echo_import(int slot, const int16_t *pcm, uint32_t sample_count);
 
 /* Streaming read of persisted .jpg/.wav files (strict filename check) */
+typedef struct {
+    void *fp;
+    uint32_t size;
+    uint32_t pos;
+} mp_storage_file_stream_t;
+
 bool mp_storage_valid_filename(const char *name, const char *required_ext);
 bool mp_storage_file_stat(bool is_echo, const char *name, uint32_t *out_bytes);
 size_t mp_storage_file_read_at(bool is_echo, const char *name,
                                uint32_t offset, uint8_t *dst, size_t len);
+bool mp_storage_file_open_read(bool is_echo, const char *name,
+                               mp_storage_file_stream_t *out);
+size_t mp_storage_file_read_stream(mp_storage_file_stream_t *stream,
+                                   uint32_t offset, uint8_t *dst, size_t len);
+void mp_storage_file_close(mp_storage_file_stream_t *stream);
 uint32_t mp_storage_file_crc32(bool is_echo, const char *name, uint32_t *out_bytes);
 
 /* Echo WAV persistence (/nand/pocket/echo/ECHO_01..08.wav, 16kHz 16-bit mono) */

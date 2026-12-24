@@ -123,9 +123,12 @@
 #define SH_RAD2DEG_F        (180.0f / SH_PI_F)
 #define SH_SWEEP_TRAIL_RAD  (42.0f * SH_DEG2RAD_F)
 
-/* Zoom presets: 0=0.5x (wide 50m), 1=1x (normal 20m), 2=2x (close 8m) */
-static const float k_zoom_max_m[3] = {50.0f, 20.0f, 8.0f};
-static const char *const k_zoom_lbl[3] = {"0.5×", "1×", "2×"};
+/* Zoom presets: 0=25m wide, 1=12m normal, 2=4m close-hunt (continuous pinch 4..25m) */
+#define SH_RANGE_MIN_M      4.0f
+#define SH_RANGE_MAX_M      25.0f
+#define SH_RSSI_HIST_LEN    32u
+
+static const float k_zoom_max_m[3] = {25.0f, 12.0f, 4.0f};
 
 typedef struct {
     float rssi_ema;     /* EMA-smoothed measured RSSI (dBm) */
@@ -151,11 +154,21 @@ typedef struct {
 typedef struct {
     uint8_t tab;             /* 0=雷达, 1=频谱, 2=档案 */
     uint8_t mode;            /* 0=Wi-Fi, 1=BLE */
-    uint8_t zoom_idx;        /* 0=0.5x, 1=1x, 2=2x */
+    uint8_t zoom_idx;        /* 0=25m, 1=12m, 2=4m */
+    float range_m;           /* continuous pinch zoom range 4..25m */
+    bool pinching;
+    float pinch_base_m;
+    int16_t last_zoom_detent;
     uint8_t count;           /* 0..SH_NODE_MAX real Wi-Fi APs */
     uint8_t selected_idx;    /* 0..count-1 when has_selection */
     bool has_selection;
     char selected_key[20];
+    /* 32-sample RSSI approach sparkline ring for locked target */
+    int8_t rssi_hist[SH_RSSI_HIST_LEN];
+    uint8_t rssi_hist_head;
+    uint8_t rssi_hist_count;
+    uint32_t rssi_hist_ms;
+    char rssi_hist_key[20];
     uint8_t collected_count; /* 0..SH_ORB_SLOTS captured unique APs */
     char collected_keys[SH_ORB_SLOTS][20];
     uint8_t inspect_ch;      /* 1..13 highlighted channel on spectrum tab */
@@ -320,18 +333,90 @@ static bool sh_is_collected(const signal_state_t *st, uint8_t idx)
     return sh_collected_slot(st, st->nodes[idx].key) >= 0;
 }
 
+static float sh_active_range_m(const signal_state_t *st)
+{
+    if (st->range_m >= SH_RANGE_MIN_M && st->range_m <= SH_RANGE_MAX_M) {
+        return st->range_m;
+    }
+    return k_zoom_max_m[st->zoom_idx % 3u];
+}
+
+static void sh_rssi_hist_push(signal_state_t *st, float rssi_dbm)
+{
+    int8_t sample = (int8_t)mp_clampi((int)(rssi_dbm + (rssi_dbm >= 0.0f ? 0.5f : -0.5f)), -100, -20);
+    st->rssi_hist[st->rssi_hist_head] = sample;
+    st->rssi_hist_head = (uint8_t)((st->rssi_hist_head + 1u) % SH_RSSI_HIST_LEN);
+    if (st->rssi_hist_count < SH_RSSI_HIST_LEN) st->rssi_hist_count++;
+    st->rssi_hist_ms = st->elapsed_ms;
+}
+
+static int sh_rssi_trend_dir(const signal_state_t *st)
+{
+    if (st->rssi_hist_count < 4u) return 0;
+    uint8_t n = (st->rssi_hist_count <= SH_RSSI_HIST_LEN) ? st->rssi_hist_count : (uint8_t)SH_RSSI_HIST_LEN;
+    uint8_t start = (uint8_t)((st->rssi_hist_head + SH_RSSI_HIST_LEN - n) % SH_RSSI_HIST_LEN);
+    uint8_t win = (n >= 8u) ? 4u : (uint8_t)(n / 2u);
+    int sum_old = 0, sum_new = 0;
+    for (uint8_t i = 0u; i < win; ++i) {
+        sum_old += (int)st->rssi_hist[(start + i) % SH_RSSI_HIST_LEN];
+        sum_new += (int)st->rssi_hist[(start + n - win + i) % SH_RSSI_HIST_LEN];
+    }
+    float diff = (float)(sum_new - sum_old) / (float)win;
+    if (diff >= 2.0f) return 1;   /* ↑ 靠近 */
+    if (diff <= -2.0f) return -1; /* ↓ 远离 */
+    return 0;
+}
+
+static int sh_strongest_ap_on_ch(const signal_state_t *st, uint8_t ch)
+{
+    uint8_t cnt = sh_active_count(st);
+    int best_exact = -1;
+    float best_exact_rssi = -999.0f;
+    int best_ov = -1;
+    float best_ov_rssi = -999.0f;
+    for (uint8_t i = 0u; i < cnt; ++i) {
+        uint8_t ach = st->nodes[i].ap.channel;
+        if (ach < 1u || ach > 13u) continue;
+        float r = st->nodes[i].dyn.rssi_ema;
+        if (ach == ch) {
+            if (best_exact < 0 || r > best_exact_rssi) {
+                best_exact = (int)i;
+                best_exact_rssi = r;
+            }
+        } else {
+            int diff = (int)ach - (int)ch;
+            if (diff < 0) diff = -diff;
+            if (diff <= 2 && (best_ov < 0 || r > best_ov_rssi)) {
+                best_ov = (int)i;
+                best_ov_rssi = r;
+            }
+        }
+    }
+    return (best_exact >= 0) ? best_exact : best_ov;
+}
+
 static void sh_select_node(signal_state_t *st, uint8_t idx)
 {
     uint8_t cnt = sh_active_count(st);
     if (idx < cnt) {
+        bool changed = (strcmp(st->rssi_hist_key, st->nodes[idx].key) != 0);
         st->selected_idx = idx;
         st->has_selection = true;
         memcpy(st->selected_key, st->nodes[idx].key, sizeof(st->selected_key) - 1u);
         st->selected_key[sizeof(st->selected_key) - 1u] = '\0';
+        if (changed) {
+            st->rssi_hist_count = 0u;
+            st->rssi_hist_head = 0u;
+            memcpy(st->rssi_hist_key, st->selected_key, sizeof(st->rssi_hist_key));
+            sh_rssi_hist_push(st, st->nodes[idx].dyn.rssi_ema);
+        }
     } else {
         st->selected_idx = 0u;
         st->has_selection = false;
         st->selected_key[0] = '\0';
+        st->rssi_hist_count = 0u;
+        st->rssi_hist_head = 0u;
+        st->rssi_hist_key[0] = '\0';
     }
 }
 
@@ -604,7 +689,7 @@ static bool sh_node_to_radar(const signal_state_t *st, uint8_t idx,
         return false;
     }
     const sh_node_dyn_t *nd = &st->nodes[idx].dyn;
-    float max_m = k_zoom_max_m[st->zoom_idx % 3u];
+    float max_m = sh_active_range_m(st);
     float rel_deg = nd->bearing_deg - sh_disp_heading(st);
     float rad = rel_deg * SH_DEG2RAD_F;
     float frac = nd->dist_m / max_m;
@@ -1304,9 +1389,11 @@ static void sh_render_tab_radar(mp_ctx_t *ctx, const signal_state_t *st, mp_canv
 
     mp_gfx_vline(fb, 321, 20, 14, SH_C_RING_DIM, 220u);
 
-    /* Flat Zoom toggle (0.5x / 1x / 2x) */
+    /* Flat Zoom readout (4m..25m continuous pinchable / tap preset) */
+    char zoom_s[16];
+    snprintf(zoom_s, sizeof(zoom_s), "%dm", (int)(sh_active_range_m(st) + 0.5f));
     mp_font_draw_aligned(fb, MP_FONT_SM, 325, 17, 52, MP_ALIGN_CENTER,
-                         k_zoom_lbl[st->zoom_idx % 3u], SH_C_GOLD, 255u);
+                         zoom_s, SH_C_GOLD, 255u);
 
     mp_gfx_vline(fb, 381, 20, 14, SH_C_RING_DIM, 220u);
 
@@ -1492,7 +1579,7 @@ static void sh_render_tab_radar(mp_ctx_t *ctx, const signal_state_t *st, mp_canv
     mp_font_draw(fb, MP_FONT_SM, 22, 68, flank_l, SH_C_TEXT_SEC, 235u);
 
     char rng_s[32];
-    snprintf(rng_s, sizeof(rng_s), "%dm", (int)(k_zoom_max_m[st->zoom_idx % 3u] + 0.5f));
+    snprintf(rng_s, sizeof(rng_s), "%dm", (int)(sh_active_range_m(st) + 0.5f));
     mp_font_draw_aligned(fb, MP_FONT_SM, 384, 68, 72, MP_ALIGN_RIGHT, rng_s, SH_C_TEXT_DIM, 235u);
 
     if (ctx && ctx->sensors && ctx->sensors->mag_valid) {
@@ -1533,9 +1620,18 @@ static void sh_render_tab_radar(mp_ctx_t *ctx, const signal_state_t *st, mp_canv
     } else {
         const sh_real_node_t *sm = &st->nodes[sel_idx];
         const sh_node_dyn_t *sd = &sm->dyn;
-        sh_draw_beacon_orb(fb, 40.0f, (float)(SH_STRIP_Y + 19), 8.2f, sm->stars, 255u, 36u);
-        mp_font_draw_aligned(fb, MP_FONT_BODY, 54, SH_STRIP_Y + 6, 250, MP_ALIGN_LEFT,
+        sh_draw_beacon_orb(fb, 38.0f, (float)(SH_STRIP_Y + 19), 8.2f, sm->stars, 255u, 36u);
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 52, SH_STRIP_Y + 6, 194, MP_ALIGN_LEFT,
                              sh_node_name(sm, en), SH_C_INK, 255u);
+
+        int trend = sh_rssi_trend_dir(st);
+        const char *trend_s = (trend > 0) ? (en ? "↑ CLOSER" : "↑ 靠近")
+                            : ((trend < 0) ? (en ? "↓ FARTHER" : "↓ 远离")
+                                           : (en ? "— STEADY" : "— 稳定"));
+        uint16_t trend_c = (trend > 0) ? SH_C_GOLD
+                         : ((trend < 0) ? SH_C_SPEC_CORAL : SH_C_TEXT_DIM);
+        mp_font_draw_aligned(fb, MP_FONT_SM, 248, SH_STRIP_Y + 10, 96, MP_ALIGN_RIGHT,
+                             trend_s, trend_c, 255u);
 
         char dist_s[24];
         char ch_s[16];
@@ -1550,11 +1646,11 @@ static void sh_render_tab_radar(mp_ctx_t *ctx, const signal_state_t *st, mp_canv
         }
         const char *id_part = sm->mac_suf[0] ? sm->mac_suf : (sm->ap.secured ? "SEC" : "OPEN");
         if (en) {
-            snprintf(meta_s, sizeof(meta_s), "%s · %.8s · ~%.10s EST", ch_s, id_part, dist_s);
+            snprintf(meta_s, sizeof(meta_s), "%s · %.8s · ~%.10s", ch_s, id_part, dist_s);
         } else {
             snprintf(meta_s, sizeof(meta_s), "%s · %.8s · 约 %.10s", ch_s, id_part, dist_s);
         }
-        mp_font_draw_aligned(fb, MP_FONT_SM, 32, SH_STRIP_Y + 36, 276, MP_ALIGN_LEFT,
+        mp_font_draw_aligned(fb, MP_FONT_SM, 32, SH_STRIP_Y + 36, 266, MP_ALIGN_LEFT,
                              meta_s, SH_C_TEXT_SEC, 255u);
 
         int rssi_i = (int)(sd->rssi_ema - 0.5f);
@@ -1564,23 +1660,41 @@ static void sh_render_tab_radar(mp_ctx_t *ctx, const signal_state_t *st, mp_canv
         int unit_w = mp_font_measure(MP_FONT_SM, unit);
         int num_w = mp_font_measure(MP_TYPE_LABEL, rssi_num);
         int right_x = 448;
-        mp_font_draw(fb, MP_FONT_SM, right_x - unit_w, SH_STRIP_Y + 12, unit, SH_C_TEXT_SEC, 255u);
+        mp_font_draw(fb, MP_FONT_SM, right_x - unit_w, SH_STRIP_Y + 11, unit, SH_C_TEXT_SEC, 255u);
         mp_font_draw(fb, MP_TYPE_LABEL, right_x - unit_w - num_w, SH_STRIP_Y + 6,
                      rssi_num, SH_C_GOLD, 255u);
 
-        int bar_x = 316;
-        int bar_y = SH_STRIP_Y + 42;
-        int bar_w = 132;
-        int bar_h = 8;
-        float sig_frac = mp_clampf((sd->rssi_ema + 88.0f) / 50.0f, 0.06f, 1.0f);
-        int fill_w = (int)((float)bar_w * sig_frac + 0.5f);
-        if (fill_w < 6) fill_w = 6;
-        uint16_t bar_col = (sd->rssi_ema >= -56.0f) ? SH_C_GOLD : SH_C_PHOSPHOR;
+        /* 32-sample live RSSI approach sparkline (x=304..448, y=356..382) */
+        int sp_x = 304;
+        int sp_y = SH_STRIP_Y + 34;
+        int sp_w = 144;
+        int sp_h = 24;
+        mp_gfx_fill_round_rect(fb, sp_x, sp_y, sp_w, sp_h, 4, SH_C_BG);
+        mp_gfx_stroke_round_rect(fb, sp_x, sp_y, sp_w, sp_h, 4, 1, SH_C_RING_DIM, 220u);
+        mp_gfx_hline(fb, sp_x + 2, sp_y + sp_h / 2, sp_w - 4, SH_C_GRID, 180u);
 
-        mp_gfx_fill_round_rect(fb, bar_x, bar_y, bar_w, bar_h, 4, SH_C_RING_DIM);
-        mp_gfx_fill_round_rect(fb, bar_x, bar_y, fill_w, bar_h, 4, bar_col);
-        for (int t = 1; t < 4; ++t) {
-            mp_gfx_vline(fb, bar_x + (bar_w * t) / 4, bar_y, bar_h, SH_C_PANEL, 180u);
+        uint8_t hn = (st->rssi_hist_count <= SH_RSSI_HIST_LEN) ? st->rssi_hist_count : (uint8_t)SH_RSSI_HIST_LEN;
+        uint16_t sp_col = (trend > 0) ? SH_C_GOLD : ((trend < 0) ? SH_C_SPEC_CORAL : SH_C_PHOSPHOR);
+        if (hn >= 2u) {
+            uint8_t start = (uint8_t)((st->rssi_hist_head + SH_RSSI_HIST_LEN - hn) % SH_RSSI_HIST_LEN);
+            float prev_x = 0.0f, prev_y = 0.0f;
+            for (uint8_t k = 0u; k < hn; ++k) {
+                int8_t v = st->rssi_hist[(start + k) % SH_RSSI_HIST_LEN];
+                float frac = mp_clampf(((float)v + 95.0f) / 60.0f, 0.05f, 0.95f);
+                float px = (float)(sp_x + 4) + ((float)k / (float)(SH_RSSI_HIST_LEN - 1u)) * (float)(sp_w - 8);
+                float py = (float)(sp_y + sp_h - 3) - frac * (float)(sp_h - 6);
+                if (k > 0u) {
+                    mp_gfx_line(fb, prev_x, prev_y, px, py, 1.6f, sp_col, 240u);
+                }
+                prev_x = px;
+                prev_y = py;
+            }
+            mp_gfx_fill_circle(fb, prev_x, prev_y, 2.6f, sp_col, 255u);
+            mp_gfx_fill_circle(fb, prev_x, prev_y, 1.2f, MP_C_WHITE, 255u);
+        } else {
+            float frac = mp_clampf((sd->rssi_ema + 95.0f) / 60.0f, 0.05f, 0.95f);
+            float py = (float)(sp_y + sp_h - 3) - frac * (float)(sp_h - 6);
+            mp_gfx_fill_circle(fb, (float)(sp_x + 6), py, 2.4f, sp_col, 240u);
         }
     }
 
@@ -1839,9 +1953,9 @@ static void sh_render_tab_spectrum(mp_ctx_t *ctx, const signal_state_t *st, mp_c
         mp_font_draw_aligned(fb, MP_FONT_SM, cx - 14, 275, 28, MP_ALIGN_CENTER, ch_s, lc, 255u);
     }
 
-    /* 3. Cleanest-Channel Recommendation Strip (y=302..362, hairline-framed) */
-    mp_gfx_fill_round_rect(fb, 20, 302, 440, 60, 10, SH_C_PANEL);
-    mp_gfx_stroke_round_rect(fb, 20, 302, 440, 60, 10, 1, SH_C_RING_OUT, 255u);
+    /* 3. Cleanest-Channel Recommendation Strip (y=302..354) */
+    mp_gfx_fill_round_rect(fb, 20, 302, 440, 52, 10, SH_C_PANEL);
+    mp_gfx_stroke_round_rect(fb, 20, 302, 440, 52, 10, 1, SH_C_RING_OUT, 255u);
 
     char rec_title[48];
     char rec_sub[80];
@@ -1855,55 +1969,64 @@ static void sh_render_tab_spectrum(mp_ctx_t *ctx, const signal_state_t *st, mp_c
         snprintf(rec_title, sizeof(rec_title),
                  en ? "Best CH: CH %u" : "推荐信道: CH %u", (unsigned)best_ch);
         snprintf(rec_sub, sizeof(rec_sub),
-                 en ? "Cleanest · %d AP · Peak %d dBm" : "干扰最低 · %d AP · 峰值 %d dBm",
+                 en ? "Cleanest · %d AP · %d dBm" : "干扰最低 · %d AP · %d dBm",
                  ov_best, pk_best);
     }
-    mp_font_draw(fb, MP_TYPE_LABEL, 34, 308, rec_title,
+    mp_font_draw(fb, MP_FONT_BODY, 32, 305, rec_title,
                  (best_ch > 0u) ? SH_C_GOLD : SH_C_TEXT_DIM, 255u);
-    mp_font_draw(fb, MP_FONT_SM, 34, 338, rec_sub, SH_C_TEXT_SEC, 255u);
+    mp_font_draw(fb, MP_FONT_SM, 32, 331, rec_sub, SH_C_TEXT_SEC, 255u);
 
-    /* Right miniature 3-bar load visualizer for CH1 / CH6 / CH11 */
+    /* Right miniature 3-bar load visualizer for CH1 / CH6 / CH11 (tap to inspect) */
     static const uint8_t k_canon[3] = {1u, 6u, 11u};
     for (int i = 0; i < 3; ++i) {
-        int bx = 362 + i * 30;
-        int max_h = 36;
-        mp_gfx_fill_round_rect(fb, bx, 314, 16, max_h, 3, SH_C_RING_DIM);
+        int bx = 358 + i * 32;
+        int max_h = 30;
+        mp_gfx_fill_round_rect(fb, bx, 310, 18, max_h, 3, SH_C_RING_DIM);
         if (best_ch > 0u) {
             int ov = 0, pk = -95, load = 0;
             sh_eval_channel(st, k_canon[i], &ov, &pk, &load);
             int bh = mp_clampi((load * max_h) / 100, 4, max_h);
             uint16_t bcol = (k_canon[i] == best_ch) ? SH_C_PHOSPHOR
                 : ((load > 65) ? SH_C_SPEC_CORAL : SH_C_GOLD_MID);
-            mp_gfx_fill_round_rect(fb, bx, 314 + (max_h - bh), 16, bh, 3, bcol);
+            mp_gfx_fill_round_rect(fb, bx, 310 + (max_h - bh), 18, bh, 3, bcol);
+        }
+        if (k_canon[i] == st->inspect_ch) {
+            mp_gfx_stroke_round_rect(fb, bx - 1, 309, 20, max_h + 2, 3, 1, SH_C_GOLD, 235u);
         }
     }
 
-    /* 4. Flat 3-Column CH 1 | CH 6 | CH 11 Inspector Strip (y=372..424) */
-    mp_gfx_hline(fb, 24, 372, 432, SH_C_HAIRLINE, 255u);
-    mp_gfx_vline(fb, 170, 380, 36, SH_C_RING_DIM, 210u);
-    mp_gfx_vline(fb, 310, 380, 36, SH_C_RING_DIM, 210u);
+    /* 4. Inspected Channel Strongest AP Bar (y=362..424, tap -> lock & track on Radar) */
+    int top_idx = sh_strongest_ap_on_ch(st, st->inspect_ch);
+    mp_gfx_fill_round_rect(fb, 20, 362, 440, 62, 10, SH_C_PANEL);
+    mp_gfx_stroke_round_rect(fb, 20, 362, 440, 62, 10, 1,
+                             (top_idx >= 0) ? SH_C_GOLD_MID : SH_C_HAIRLINE, 235u);
 
-    for (int i = 0; i < 3; ++i) {
-        uint8_t ch = k_canon[i];
-        int col_x = 24 + i * 144;
-        bool is_best = (best_ch > 0u && ch == best_ch);
-        bool is_sel = (ch == st->inspect_ch);
-
-        char top_l[32];
-        char bot_l[48];
-        snprintf(top_l, sizeof(top_l), is_best ? "CH %u ★" : "CH %u", (unsigned)ch);
-        if (best_ch > 0u) {
-            int ov = 0, pk = -95, load = 0;
-            sh_eval_channel(st, ch, &ov, &pk, &load);
-            snprintf(bot_l, sizeof(bot_l), "%d AP · %d", ov, pk);
-        } else {
-            snprintf(bot_l, sizeof(bot_l), "-- AP · --");
-        }
-
-        mp_font_draw_aligned(fb, MP_FONT_SM, col_x, 379, 144, MP_ALIGN_CENTER, top_l,
-                             is_best ? SH_C_PHOSPHOR : (is_sel ? SH_C_GOLD : SH_C_INK), 255u);
-        mp_font_draw_aligned(fb, MP_FONT_SM, col_x, 401, 144, MP_ALIGN_CENTER, bot_l,
-                             SH_C_TEXT_SEC, 255u);
+    if (top_idx >= 0) {
+        const sh_real_node_t *rn = &st->nodes[top_idx];
+        sh_draw_beacon_orb(fb, 42.0f, 393.0f, 11.0f, rn->stars, 255u, 48u);
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 64, 368, 266, MP_ALIGN_LEFT,
+                             sh_node_name(rn, en), SH_C_INK, 255u);
+        char dist_s[20], sub_s[72];
+        sh_fmt_dist_m(dist_s, sizeof(dist_s), rn->dyn.dist_m);
+        int rssi_i = (int)(rn->dyn.rssi_ema - 0.5f);
+        snprintf(sub_s, sizeof(sub_s),
+                 en ? "CH %u Strongest · %d dBm · ~%s" : "CH %u 最强 · %d dBm · 约%s",
+                 (unsigned)st->inspect_ch, rssi_i, dist_s);
+        mp_font_draw_aligned(fb, MP_FONT_SM, 64, 398, 286, MP_ALIGN_LEFT,
+                             sub_s, SH_C_TEXT_SEC, 255u);
+        mp_gfx_fill_round_rect(fb, 362, 376, 86, 34, 8, SH_C_GOLD);
+        mp_font_draw_aligned(fb, MP_FONT_SM, 362, 383, 86, MP_ALIGN_CENTER,
+                             en ? "Track >" : "追踪 >", SH_C_DARK_INK, 255u);
+    } else {
+        char clr_t[48];
+        snprintf(clr_t, sizeof(clr_t), en ? "CH %u · No AP detected" : "CH %u · 当前信道畅通无热点",
+                 (unsigned)st->inspect_ch);
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 32, 370, 416, MP_ALIGN_LEFT,
+                             clr_t, SH_C_PHOSPHOR, 255u);
+        mp_font_draw_aligned(fb, MP_FONT_SM, 32, 399, 416, MP_ALIGN_LEFT,
+                             en ? "Tap any channel dome above to inspect"
+                                : "点按上方信道频谱检查最强热点",
+                             SH_C_TEXT_DIM, 255u);
     }
 
     /* 5. Flat Bottom Nav (y=432..470) */
@@ -2060,7 +2183,8 @@ static void sh_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
     }
     st->tab = (init_tab <= 2u) ? init_tab : SH_TAB_RADAR;
     st->mode = SH_MODE_WIFI;
-    st->zoom_idx = 1u; /* 1x balanced 12m scope */
+    st->zoom_idx = 1u; /* 12m balanced scope */
+    st->range_m = k_zoom_max_m[1];
     st->selected_idx = 0u;
     st->inspect_ch = 11u;
     st->heading_deg = (ctx && ctx->sensors && ctx->sensors->mag_valid)
@@ -2127,9 +2251,16 @@ static void sh_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
         sh_poll_ble_scan(st);
     }
 
-    /* 4. Update EMA-smoothed RSSI, sweep echoes & spectrum peak hold */
+    /* 4. Update EMA-smoothed RSSI, 32-sample sparkline ring, sweep echoes & peak hold */
     sh_update_nodes(st, dt, false);
     sh_update_spectrum_peaks(st, dt);
+    {
+        uint8_t cnt_h = sh_active_count(st);
+        if (cnt_h > 0u && st->has_selection && st->selected_idx < cnt_h &&
+            (uint32_t)(st->elapsed_ms - st->rssi_hist_ms) >= 250u) {
+            sh_rssi_hist_push(st, st->nodes[st->selected_idx].dyn.rssi_ema);
+        }
+    }
 
     /* 5. Decay Geiger visual flash */
     if (st->geiger_flash > 0.0f) {
@@ -2207,6 +2338,36 @@ static void sh_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     if (!ctx || !st || !ev) return;
 
     if (ev->type == MP_INP_DOWN) mp_flick_begin(&st->flick, ev->now_ms);
+
+    /* Two-finger pinch zoom (4m close-hunt <-> 25m wide) */
+    if (ev->type == MP_INP_PINCH_BEGIN) {
+        st->pinching = true;
+        st->radar_dragging = false;
+        st->list_dragging = false;
+        st->drag_moved = false;
+        st->pinch_base_m = sh_active_range_m(st);
+        st->last_zoom_detent = (int16_t)(st->pinch_base_m * 0.5f + 0.5f);
+        return;
+    }
+    if (ev->type == MP_INP_PINCH_UPDATE && st->pinching) {
+        float scale = (ev->scale_q16 > 0u) ? ((float)ev->scale_q16 / 65536.0f) : 1.0f;
+        scale = mp_clampf(scale, 0.25f, 4.0f);
+        st->range_m = mp_clampf(st->pinch_base_m / scale, SH_RANGE_MIN_M, SH_RANGE_MAX_M);
+        st->zoom_idx = (st->range_m <= 7.0f) ? 2u : ((st->range_m <= 16.0f) ? 1u : 0u);
+        int16_t det = (int16_t)(st->range_m * 0.5f + 0.5f);
+        if (det != st->last_zoom_detent) {
+            st->last_zoom_detent = det;
+            sh_haptic(ctx, MP_HAPTIC_SOFT);
+        }
+        return;
+    }
+    if (ev->type == MP_INP_PINCH_END || ev->type == MP_INP_CANCEL) {
+        st->pinching = false;
+        st->radar_dragging = false;
+        st->list_dragging = false;
+        if (ev->type == MP_INP_CANCEL) st->drag_moved = false;
+        return;
+    }
 
     /* Resonance Celebration Overlay owns input until dismissed or reset */
     if (st->resonance_active) {
@@ -2361,6 +2522,7 @@ static void sh_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             }
             if (ev->x >= 322 && ev->x < 382) {
                 st->zoom_idx = (uint8_t)((st->zoom_idx + 1u) % 3u);
+                st->range_m = k_zoom_max_m[st->zoom_idx];
                 sh_sfx(ctx, MP_SFX_TAP);
                 sh_haptic(ctx, MP_HAPTIC_TICK);
                 return;
@@ -2462,23 +2624,40 @@ static void sh_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             sh_haptic(ctx, MP_HAPTIC_TICK);
             return;
         }
-        /* Tap Best CH card jumps inspector to recommended cleanest channel */
-        if (ev->y >= 302 && ev->y <= 362 && ev->x >= 20 && ev->x <= 460) {
-            uint8_t rec = sh_recommend_channel(st);
-            if (rec > 0u) {
-                st->inspect_ch = rec;
+        /* Tap Best CH card (left) or CH1/CH6/CH11 load bars (right, x>=350) */
+        if (ev->y >= 302 && ev->y <= 356 && ev->x >= 20 && ev->x <= 460) {
+            if (ev->x >= 350) {
+                static const uint8_t k_c3[3] = {1u, 6u, 11u};
+                int col = mp_clampi((ev->x - 350) / 34, 0, 2);
+                st->inspect_ch = k_c3[col];
                 sh_sfx(ctx, MP_SFX_TAP);
                 sh_haptic(ctx, MP_HAPTIC_TICK);
+            } else {
+                uint8_t rec = sh_recommend_channel(st);
+                if (rec > 0u) {
+                    st->inspect_ch = rec;
+                    sh_sfx(ctx, MP_SFX_TAP);
+                    sh_haptic(ctx, MP_HAPTIC_TICK);
+                }
             }
             return;
         }
-        /* Tap on bottom CH 1 | CH 6 | CH 11 strip */
-        if (ev->y >= 372 && ev->y < SH_NAV_Y) {
-            static const uint8_t k_c3[3] = {1u, 6u, 11u};
-            int col = mp_clampi((ev->x - 24) / 144, 0, 2);
-            st->inspect_ch = k_c3[col];
-            sh_sfx(ctx, MP_SFX_TAP);
-            sh_haptic(ctx, MP_HAPTIC_TICK);
+        /* Tap bottom Strongest AP Bar (y=362..424) -> lock AP and jump straight to Radar! */
+        if (ev->y >= 362 && ev->y < SH_NAV_Y) {
+            int top_idx = sh_strongest_ap_on_ch(st, st->inspect_ch);
+            if (top_idx >= 0) {
+                sh_select_node(st, (uint8_t)top_idx);
+                st->lock_pulse_ms = st->elapsed_ms;
+                st->tab = SH_TAB_RADAR;
+                st->tab_switch_until = ctx->now_ms + 360u;
+                sh_haptic(ctx, MP_HAPTIC_CLICK);
+                sh_tone(ctx, MP_WAVE_SINE, 1046.5f, 1318.5f, 45u, 0.16f);
+            } else {
+                sh_haptic(ctx, MP_HAPTIC_SOFT);
+                if (ctx->toast) {
+                    ctx->toast(ctx, ctx->lang_en ? "No AP on this channel" : "该信道暂无热点");
+                }
+            }
         }
     } else {
         /* Tab 2 Dossier: Top-bar Wi-Fi | BLE switch */
@@ -2565,7 +2744,7 @@ const mp_app_desc_t mp_app_score = {
     .icon = MP_ICO_SCORE,
     .page = 2,
     .slot = 5,
-    .flags = 0,
+    .flags = MP_APP_FLAG_PINCH,
     .save_session = save_session,
     .restore_session = restore_session,
     .state_size = sizeof(signal_state_t),

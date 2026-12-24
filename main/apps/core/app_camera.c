@@ -304,6 +304,16 @@ static void cam_exit(mp_ctx_t *ctx, void *state)
     mp_vision_cancel();
 }
 
+static uint16_t *cam_alloc_snap_buf(void)
+{
+    const size_t bytes = 240u * 180u * sizeof(uint16_t);
+#ifdef ESP_PLATFORM
+    return (uint16_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    return (uint16_t *)malloc(bytes);
+#endif
+}
+
 static void cam_capture_now(mp_ctx_t *ctx, cam_state_t *st, bool is_sentry)
 {
     if (mp_photo_save_full() || (mp_photo_save_pending() &&
@@ -311,10 +321,11 @@ static void cam_capture_now(mp_ctx_t *ctx, cam_state_t *st, bool is_sentry)
         if (!is_sentry && ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Saving..." : "照片保存中");
         return;
     }
-    const uint16_t *frame = NULL;
+    uint16_t *snap = ctx->camera_grab_frame ? cam_alloc_snap_buf() : NULL;
     int fw = 0, fh = 0;
     uint32_t seq = 0u;
-    if (!ctx->camera_grab_frame || !ctx->camera_grab_frame(ctx, &frame, &fw, &fh, &seq) || !frame) {
+    if (!snap || !mp_hw_camera_copy_latest(ctx, snap, 240u * 180u, &fw, &fh, &seq)) {
+        free(snap);
         if (ctx->toast) {
             const mp_sensors_t *s = ctx->sensors;
             if (s && s->camera_wrong_slot) {
@@ -327,13 +338,16 @@ static void cam_capture_now(mp_ctx_t *ctx, cam_state_t *st, bool is_sentry)
         }
         return;
     }
-    if (cam_is_uniform_buffer(frame, fw, fh)) {
+    if (cam_is_uniform_buffer(snap, fw, fh)) {
+        free(snap);
         if (!is_sentry && ctx->toast) {
             ctx->toast(ctx, ctx->lang_en ? "Sensor calibrating..." : "画面曝光校准中，请稍候");
         }
         return;
     }
-    if (!mp_photo_save_start(ctx, frame, fw, fh, st->mirror_x, is_sentry)) {
+    bool started = mp_photo_save_start(ctx, snap, fw, fh, st->mirror_x, is_sentry);
+    free(snap);
+    if (!started) {
         if (!is_sentry && ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Save failed" : "照片保存失败");
         return;
     }
@@ -389,30 +403,34 @@ static void cam_unfreeze_vision(cam_state_t *st)
     mp_vision_cancel();
 }
 
-static bool cam_freeze_current_frame(mp_ctx_t *ctx, cam_state_t *st)
+static bool cam_freeze_current_frame(mp_ctx_t *ctx, cam_state_t *st,
+                                     uint16_t *out_full, int *out_w, int *out_h)
 {
-    const uint16_t *live = NULL;
+    if (!ctx->camera_grab_frame) return false;
+    uint16_t *snap = out_full ? out_full : cam_alloc_snap_buf();
+    if (!snap) return false;
     int w = 0, h = 0;
-    uint32_t seq = 0;
-    if (ctx->camera_grab_frame && ctx->camera_grab_frame(ctx, &live, &w, &h, &seq) &&
-        live && w > 0 && h > 0 && !cam_is_uniform_buffer(live, w, h)) {
-        st->last_frame = live;
+    uint32_t seq = 0u;
+    bool ok = mp_hw_camera_copy_latest(ctx, snap, 240u * 180u, &w, &h, &seq) &&
+              w > 0 && h > 0 && !cam_is_uniform_buffer(snap, w, h);
+    if (ok) {
         st->last_fw = w;
         st->last_fh = h;
         st->frame_seq = seq;
-        mp_vis_analyze_scene(&st->vis, st->last_frame,
-                             (unsigned)st->last_fw, (unsigned)st->last_fh,
+        mp_vis_analyze_scene(&st->vis, snap, (unsigned)w, (unsigned)h,
                              ctx->now_ms, true, &st->vis_live);
         st->vis_frozen = st->vis_live;
-        cam_copy_frozen_thumb(st, st->last_frame, st->last_fw, st->last_fh);
+        cam_copy_frozen_thumb(st, snap, w, h);
         st->vision_frozen = true;
         st->ai_state = MP_VISION_IDLE;
         st->ai_text[0] = '\0';
         st->ai_started_ms = 0u;
         mp_vision_cancel();
-        return true;
+        if (out_w) *out_w = w;
+        if (out_h) *out_h = h;
     }
-    return false;
+    if (!out_full) free(snap);
+    return ok;
 }
 
 static void cam_trigger_vision_freeze(mp_ctx_t *ctx, cam_state_t *st)
@@ -422,7 +440,7 @@ static void cam_trigger_vision_freeze(mp_ctx_t *ctx, cam_state_t *st)
         if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         return;
     }
-    if (cam_freeze_current_frame(ctx, st)) {
+    if (cam_freeze_current_frame(ctx, st, NULL, NULL, NULL)) {
         mp_audio_sfx(ctx->audio, MP_SFX_SUCCESS);
         if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
     } else {
@@ -475,17 +493,22 @@ static void cam_handoff_xiaozhi(mp_ctx_t *ctx, cam_state_t *st)
     /* Save what was on screen at the tap, not whatever is in front of the
      * lens when the server eventually calls the tool. Preview stays live. */
     bool manual = st->vision_frozen;
-    if ((!manual && !cam_freeze_current_frame(ctx, st)) || !st->frozen_thumb_valid) {
+    uint16_t *snap = manual ? NULL : cam_alloc_snap_buf();
+    int snap_w = 0, snap_h = 0;
+    if ((!manual && (!snap || !cam_freeze_current_frame(ctx, st, snap, &snap_w, &snap_h))) ||
+        !st->frozen_thumb_valid) {
+        free(snap);
         cam_unfreeze_vision(st);
         if (ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Wait for live view" : "请先等待相机画面清晰");
         return;
     }
     st->vision_frozen = false;
     uint32_t session = mp_vision_session();
-    st->ai_seq = mp_vision_stage(manual ? st->frozen_img : st->last_frame,
-                                 manual ? CAM_FROZEN_W : st->last_fw,
-                                 manual ? CAM_FROZEN_H : st->last_fh,
+    st->ai_seq = mp_vision_stage(manual ? st->frozen_img : snap,
+                                 manual ? CAM_FROZEN_W : snap_w,
+                                 manual ? CAM_FROZEN_H : snap_h,
                                  !manual && st->mirror_x, ctx->lang_en, ctx->now_ms, session);
+    free(snap);
     if (!st->ai_seq) {
         cam_vision_failed(ctx, st, MP_VISION_ERR);
         return;

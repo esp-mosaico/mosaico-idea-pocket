@@ -268,18 +268,20 @@ static int8_t uc_hit_test(const uc_state_t *st, int x, int y)
     }
 
     if (st->g.phase == UC_PH_VOTE || st->g.phase == UC_PH_TIEBREAK) {
-        bool already_voted = (st->mode == UC_MODE_ESPNOW &&
-                              (st->en_my_voted ||
-                               (st->en_my_idx >= 0 && st->en_my_idx < (int8_t)st->g.count &&
-                                st->g.p[st->en_my_idx].vote_target >= 0)));
-        for (uint8_t i = 0u; i < st->g.count && i < UC_MAX_PLAYERS; ++i) {
-            if (!mp_box_hit(UC_BOX_SEAT(i), x, y)) continue;
-            bool alive = st->g.p[i].alive;
-            bool tie_ok = (st->g.phase != UC_PH_TIEBREAK) || ((st->g.tie_mask & (1u << i)) != 0u);
-            bool self = (st->mode == UC_MODE_PASS && i == st->cursor_idx) ||
-                        (st->mode == UC_MODE_ESPNOW && (int)i == st->en_my_idx);
-            if (!already_voted && alive && tie_ok && !self) return (int8_t)(UC_HIT_SEAT_0 + i);
-            return UC_HIT_NONE;
+        if (st->mode != UC_MODE_WEB) {
+            bool already_voted = (st->mode == UC_MODE_ESPNOW &&
+                                  (st->en_my_voted ||
+                                   (st->en_my_idx >= 0 && st->en_my_idx < (int8_t)st->g.count &&
+                                    st->g.p[st->en_my_idx].vote_target >= 0)));
+            for (uint8_t i = 0u; i < st->g.count && i < UC_MAX_PLAYERS; ++i) {
+                if (!mp_box_hit(UC_BOX_SEAT(i), x, y)) continue;
+                bool alive = st->g.p[i].alive;
+                bool tie_ok = (st->g.phase != UC_PH_TIEBREAK) || ((st->g.tie_mask & (1u << i)) != 0u);
+                bool self = (st->mode == UC_MODE_PASS && i == st->cursor_idx) ||
+                            (st->mode == UC_MODE_ESPNOW && (int)i == st->en_my_idx);
+                if (!already_voted && alive && tie_ok && !self) return (int8_t)(UC_HIT_SEAT_0 + i);
+                return UC_HIT_NONE;
+            }
         }
         if (is_host && st->mode != UC_MODE_PASS && mp_box_hit(UC_BOX_VOTE_TALLY, x, y)) {
             return UC_HIT_VOTE_TALLY;
@@ -672,6 +674,16 @@ static void on_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             if (st->mode == UC_MODE_ESPNOW) uc_espnow_host_broadcast_state(st);
             else uc_web_sync(st, en);
             if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
+            return;
+        }
+        if (st->mode == UC_MODE_WEB) {
+            for (uint8_t i = 0u; i < st->g.count && i < UC_MAX_PLAYERS; ++i) {
+                if (mp_box_hit(UC_BOX_SEAT(i), x, y)) {
+                    if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_SOFT);
+                    if (ctx->toast) ctx->toast(ctx, en ? "Vote on phone webpage" : "请在手机网页端投票");
+                    break;
+                }
+            }
         }
         return;
     }

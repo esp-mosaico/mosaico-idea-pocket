@@ -16,6 +16,7 @@
 #include "mosaico_product_manifest.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static const char *const k_wday_zh[7] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
 static const char *const k_wday_en[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
@@ -42,7 +43,11 @@ static bool build_hero_subline(const mp_shell_t *sh, char *line1, size_t c1, cha
     if (sh->home_hero_mode == 1) {
         for (int i = 0; i < MP_COUNTDOWN_MAX; i++) {
             if (st->countdowns[i].used) {
-                snprintf(line1, c1, "%s", st->countdowns[i].label[0] ? st->countdowns[i].label : (en ? "Countdown" : "倒数日"));
+                const char *lbl = st->countdowns[i].label;
+                if (!lbl[0]) lbl = en ? "Countdown" : "倒数日";
+                else if (en && strcmp(lbl, "元旦") == 0) lbl = "New Year";
+                else if (en && strcmp(lbl, "春节") == 0) lbl = "Spring Fest";
+                snprintf(line1, c1, "%s", lbl);
                 snprintf(line2, c2, "%04u.%02u.%02u",
                          (unsigned)st->countdowns[i].year,
                          (unsigned)st->countdowns[i].month,

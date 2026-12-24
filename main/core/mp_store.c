@@ -117,6 +117,9 @@ void mp_store_defaults(mp_store_t *s)
 
     s->morse_koch_level = 4;
     s->morse_wpm = 14;
+    for (unsigned i = 0u; i < MP_MAG_TAG_MAX; ++i) {
+        s->mag_tags[i].icon_id = (uint8_t)(i % MP_MAG_ICON_COUNT);
+    }
     mp_layout_init(s);
 }
 
@@ -134,13 +137,15 @@ static bool import_legacy(mp_store_t *dst, const void *data, size_t bytes, uint1
     _Static_assert(offsetof(mp_store_t, desktop) == 1117, "V1 fields must not move");
     _Static_assert(offsetof(mp_store_t, flower_album) == 1192, "V2 fields must not move");
     _Static_assert(offsetof(mp_store_t, app_keys) == 1220, "V3 fields must not move");
+    _Static_assert(offsetof(mp_store_t, mag_tags) == 2556, "V4 fields must not move");
     size_t prefix = version == 1 ? offsetof(mp_store_t, desktop) :
-                    version == 2 ? offsetof(mp_store_t, flower_album) : offsetof(mp_store_t, app_keys);
+                    version == 2 ? offsetof(mp_store_t, flower_album) :
+                    version == 3 ? offsetof(mp_store_t, app_keys) : offsetof(mp_store_t, mag_tags);
     if (!dst || !store_header_matches(data, bytes, version, version == 1 ? 1120u : prefix)) return false;
     memmove(dst, data, prefix);
     memset((uint8_t *)dst + prefix, 0, sizeof(*dst) - prefix);
     if (version == 1) mp_layout_init(dst);
-    else {
+    else if (version < 4) {
         memset(dst->extra_desktop, MP_APP_NONE, sizeof(dst->extra_desktop));
         memset(dst->extra_removed, MP_APP_NONE, sizeof(dst->extra_removed));
         for (int i = 0; i < MP_APP_COUNT; ++i) {
@@ -148,6 +153,9 @@ static bool import_legacy(mp_store_t *dst, const void *data, size_t bytes, uint1
             if (pos >= MP_APP_COUNT)
                 dst->removed_from[i] = pos < MP_APP_COUNT + 3 ? pos + MP_EXTRA_SLOTS : MP_APP_NONE;
         }
+    }
+    for (unsigned i = 0u; i < MP_MAG_TAG_MAX; ++i) {
+        dst->mag_tags[i].icon_id = (uint8_t)(i % MP_MAG_ICON_COUNT);
     }
     mp_store_sanitize(dst);
     return true;
@@ -245,6 +253,23 @@ void mp_store_sanitize(mp_store_t *s)
     s->interact_swap_lr = s->interact_swap_lr ? 1u : 0u;
     mp_tz_sanitize(s);
     s->app_data[MP_APP_SETTINGS][6] &= (uint8_t)(MP_PRIV_FLAG_PIN_ON | MP_PRIV_FLAG_HIDE_LOC | MP_PRIV_FLAG_LOCK_ON_BOOT);
+    for (unsigned i = 0u; i < MP_MAG_TAG_MAX; ++i) {
+        mp_mag_tag_t *t = &s->mag_tags[i];
+        t->valid = t->valid ? 1u : 0u;
+        if (t->icon_id >= MP_MAG_ICON_COUNT) t->icon_id = (uint8_t)(i % MP_MAG_ICON_COUNT);
+        t->mask &= 0x3Fu;
+        t->sat_mask &= 0x3Fu;
+        t->unclip_mask &= 0x3Fu;
+        if (t->tol_ut < 24u) t->tol_ut = 48u;
+        if (t->tol_ut > 600u) t->tol_ut = 600u;
+        for (int a = 0; a < 6; ++a) {
+            if (t->vec[a] < -3000) t->vec[a] = -3000;
+            if (t->vec[a] > 3000) t->vec[a] = 3000;
+        }
+        if (t->valid && ((t->mask | t->sat_mask | t->unclip_mask) == 0u)) {
+            t->valid = 0u;
+        }
+    }
 }
 
 static uint32_t priv_hash_pin(const char pin[4], uint32_t salt)
@@ -291,6 +316,11 @@ bool mp_privacy_verify_pin(const mp_store_t *s, const char pin[4])
     memcpy(&want, d + 11, 4u);
     uint32_t got = priv_hash_pin(pin, salt);
     return (got ^ want) == 0u;
+}
+
+bool mp_store_import_v4(mp_store_t *dst, const void *data, size_t bytes)
+{
+    return import_legacy(dst, data, bytes, 4);
 }
 
 bool mp_store_import_v3(mp_store_t *dst, const void *data, size_t bytes)

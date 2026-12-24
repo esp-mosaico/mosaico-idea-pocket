@@ -666,6 +666,18 @@ static void xz_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
     mp_ui_bottom_tabs(fb, tabs, 3, st->tab);
 }
 
+static bool xz_back(mp_ctx_t *ctx, void *state)
+{
+    xiaozhi_state_t *st = (xiaozhi_state_t *)state;
+    if (!st) return false;
+    if (st->qr_zoom) {
+        st->qr_zoom = false;
+        if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        return true;
+    }
+    return false;
+}
+
 const mp_app_desc_t mp_app_xiaozhi = {
     .id = MP_APP_XIAOZHI,
     .slug = "xiaozhi",
@@ -680,4 +692,5 @@ const mp_app_desc_t mp_app_xiaozhi = {
     .on_tick = xz_tick,
     .on_input = xz_input,
     .on_render = xz_render,
+    .on_back = xz_back,
 };

@@ -200,7 +200,10 @@ static uint8_t resolve_tab_name(mp_app_id_t app, const char *tab)
         if (ci_eq(tab, "timer") || strstr(tab, "计时")) return 2u;
         if (ci_eq(tab, "world") || strstr(tab, "世界")) return 3u;
     } else if (app == MP_APP_LEVEL) {
-        if (ci_eq(tab, "compass") || strstr(tab, "指南") || strstr(tab, "磁")) return 1u;
+        if (ci_eq(tab, "id") || ci_eq(tab, "mag_id") || ci_eq(tab, "recognize") || ci_eq(tab, "learn") ||
+            strstr(tab, "磁印") || strstr(tab, "识别") || strstr(tab, "标定")) return 2u;
+        if (ci_eq(tab, "mag") || ci_eq(tab, "probe") || ci_eq(tab, "6axis") || ci_eq(tab, "compass") ||
+            strstr(tab, "指南") || strstr(tab, "磁") || strstr(tab, "探")) return 1u;
     } else if (app == MP_APP_METERS) {
         if (ci_eq(tab, "lux") || strstr(tab, "照度") || strstr(tab, "光")) return 1u;
     } else if (app == MP_APP_BREATHE) {
@@ -293,7 +296,7 @@ static const actions_t actions[MP_APP_LIMIT] = {
     [MP_APP_VAULT] = {NULL, "share,next,prev,fullscreen,play,stop", MP_MCP_TOOL_CAMERA_CONTROL},
 #include "mp_actions.inc"
     [MP_APP_REMOTE] = {.local = "tab,eval"},
-    [MP_APP_LEVEL] = {.local = "tab,zero,calibrate,reset_zero"},
+    [MP_APP_LEVEL] = {.local = "tab,zero,calibrate,reset_zero,tare,geiger,scope,learn,clear,label,status"},
     [MP_APP_METERS] = {.local = "tab,reset_peak,slow,fast"},
     [MP_APP_CALENDAR] = {.local = "tab,today"},
     [MP_APP_ECHO] = {.local = "slot,play,stop"},

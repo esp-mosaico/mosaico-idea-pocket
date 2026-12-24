@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 1.3.0 — 2026-12-24
+
+- **Photo & Audio Transfer full-stack overhaul (`main/hw/mp_transfer_{http,ble,media}.c`, `main/hw/mp_storage_nand.c`, `main/hw/pocket_share.html`, `tools/pocket_ble_transfer.html`, `main/apps/core/app_vault.c`, `mosaico-idea-sdk` `v0.9.2`)**:
+  - Fixed 22 end-to-end Wi-Fi LAN, Hotspot Session AP, BLE 5.0, NAND, and browser-client issues: `POST /api/auth` now sets `HttpOnly; SameSite=Strict` cookies for Cookie-only `?dl=1` downloads and `Range` `206 Partial Content` WAV streaming; fixed bad-key `POST` clean `403` without TCP RST, CSRF origin checks, RGB565→JPEG / PCM16→WAV upload handling, 150 ms Session AP reopen race (`CLOSING` guard), BLE 5.0 MTU 256 / 2-CCCD (`CONFIG_BT_NIMBLE_MAX_CCCDS=8`), and audio lock contention.
+  - Fixed a real-hardware `Vault → Echo → Send to phone → Done → Back` infinite back-stack loop via `vault_session_tab`.
+- **Interactive 3D Weather Earth (`main/apps/core/app_weather.c`, `main/apps/core/mp_weather_globe.h`, `main/hw/mp_weather_net.{h,c}`)**:
+  - Added continuous `1.0×–3.5×` zoom (pinch, right-edge floating zoom rail, double-tap, and bottom zoom cycle), inverse orthographic unprojection to tap any point on Earth for live Open-Meteo weather (Slot 7 + 56-city/ocean offline resolver), sub-texel coastline sharpening, and an expandable 12-hour forecast card with `on_back` collapse.
+- **Dual-BMM150 6-Axis Magnetic Flux Probe & Mag ID Recognizer (`main/apps/tools/app_level.c`, `main/core/mp_store.{h,c}`, `main/hw/mp_subboards_{esp,sim}.c`, `main/core/mp_app.h`)**:
+  - Replaced the physically invalid geomagnetic compass (distorted by ESP-Mosaico's 4 permanent chassis magnets) with a 3-tab `水平磁探` (`Level & Mag`) suite: Tab 0 `Level` with `REF HOLD`, Tab 1 `6-Axis` full dual-BMM150 (`0x11` L + `0x12` R) live 6-axis matrix (`LX/LY/LZ` & `RX/RY/RZ` with per-axis chassis-overflow masking, bipolar bars, `CLIP/UNCL/SAT` markers, 360° vector & N/S polarity, dual-lane 6-axis rolling oscilloscope, and Geiger clicker), and Tab 2 `Mag ID` (`磁印识别`) with 6 NVS-persisted slots (store schema V5 with seamless V4→V5 migration) for 10-frame 6D magnetic fingerprint calibration and real-time object recognition on approach.
+- **Micro-app fixes & interactive upgrades**:
+  - Fixed 6 defects across NetEase (inertia & volume swipe), Fill Light (ambient hue drag), Aquarium (non-reef puffer guard), XiaoZhi & Desk Plant (`on_back`), and Undercover (web-voting toast).
+  - Upgraded 6 apps: Markets (`1D|30D` + crosshair scrub), Flight Radar (pinch/pan, breadcrumbs, altitude filter), World Clock (24h time-travel scrubber), Level (`REF HOLD` relative compare), Desk Plant (draggable grow-light rail, mist wipe, dewdrop XP), and Signal Radar (pinch zoom, sparkline, Spectrum Track CTA).
+- **Prebuilt `.irisfw` release**: Silicon-verified `mosaico-pocket-v1.3.0.irisfw` (`6,480,399 B`, `minimum_recovery_version: 0.3.0`, SHA-256 `c350dc2982e1f82ee01a12683a10757591b790413f0817ef64d2f49f9822eec5`) built against `mosaico-idea-sdk` `v0.9.2`.
+
 ## 1.2.1 — 2026-12-24
 
 - **Wi-Fi provisioning reliability & system overlay handoff (`main/product_content_adapter.c`, `mosaico-idea-sdk` `v0.9.1`)**:
