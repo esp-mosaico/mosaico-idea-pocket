@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Mosaico Pocket ABI v3 product adapter for mosaico-idea-sdk v0.9.0.
+ * Mosaico Pocket ABI v3 product adapter for mosaico-idea-sdk v0.9.1.
  *
  * All large buffers (480x480 RGB565 surface, 64 KiB active-app arena, and
  * mp_shell_t) are allocated from PSRAM so static internal SRAM stays minimal.
@@ -215,22 +215,63 @@ static void cb_set_idle_sleep(mp_ctx_t *ctx, uint8_t option)
     }
 }
 
+static void close_shell_overlays_for_system(mp_shell_t *sh)
+{
+    if (!sh) return;
+    if (sh->touch.down || sh->touch.pinching || sh->notices.down) mp_shell_cancel_touch(sh);
+    mp_shell_close_settings(sh);
+    mp_shell_set_cc(sh, false);
+    sh->switcher_open = false;
+    sh->voice_expanded = false;
+    sh->notices.open = sh->notices.clear = sh->notices.dialog = false;
+    sh->dirty = true;
+}
+
+#ifdef MOSAICO_PRODUCT_SCENE
+static void sync_product_modal_only(pocket_adapter_t *p)
+{
+    if (!p || !p->shell) return;
+    if (p->defer_modal_sync) {
+        p->defer_modal_sync = false;
+        if (system_overlay_active()) return;
+    }
+    if (system_overlay_active()) return;
+    mosaico_rt_set_product_modal(mp_shell_is_modal(p->shell));
+}
+#endif
+
 static void cb_open_wifi(mp_ctx_t *ctx)
 {
-    (void)ctx;
-    if (s_prod.shell) mp_shell_close_settings(s_prod.shell);
+    if (s_prod.shell) close_shell_overlays_for_system(s_prod.shell);
     s_prod.defer_modal_sync = true;
     mosaico_rt_set_product_modal(false);
-    (void)mosaico_rt_open_wifi_setup();
+    if (!mosaico_rt_open_wifi_setup()) {
+        s_prod.defer_modal_sync = false;
+        if (s_prod.shell) {
+            if (!system_overlay_active()) {
+                mosaico_rt_set_product_modal(mp_shell_is_modal(s_prod.shell));
+            }
+            bool en = (ctx && ctx->lang_en);
+            mp_shell_toast(s_prod.shell, en ? "Wi-Fi setup unavailable" : "暂无法打开配网页");
+        }
+    }
 }
 
 static void cb_open_system_panel(mp_ctx_t *ctx)
 {
-    (void)ctx;
-    if (s_prod.shell) mp_shell_close_settings(s_prod.shell);
+    if (s_prod.shell) close_shell_overlays_for_system(s_prod.shell);
     s_prod.defer_modal_sync = true;
     mosaico_rt_set_product_modal(false);
-    (void)mosaico_rt_open_control_center();
+    if (!mosaico_rt_open_control_center()) {
+        s_prod.defer_modal_sync = false;
+        if (s_prod.shell) {
+            if (!system_overlay_active()) {
+                mosaico_rt_set_product_modal(mp_shell_is_modal(s_prod.shell));
+            }
+            bool en = (ctx && ctx->lang_en);
+            mp_shell_toast(s_prod.shell, en ? "Control center unavailable" : "暂无法打开系统面板");
+        }
+    }
 }
 
 static void cb_open_voice_activation(mp_ctx_t *ctx)
@@ -239,16 +280,15 @@ static void cb_open_voice_activation(mp_ctx_t *ctx)
         cb_open_wifi(ctx);
         return;
     }
-    if (s_prod.shell) {
-        mp_shell_close_settings(s_prod.shell);
-        mp_shell_set_cc(s_prod.shell, false);
+    if (!s_prod.shell) return;
+    close_shell_overlays_for_system(s_prod.shell);
+    if (s_prod.shell->sensors.xiaozhi_activation_code[0] == '\0') {
+        (void)mp_hw_xiaozhi_retry_binding();
     }
-    /* Release the shell's input grab before entering a framework-owned page. */
-    s_prod.defer_modal_sync = true;
-    mosaico_rt_set_product_modal(false);
-    if (!mosaico_rt_setup_open(MOSAICO_SETUP_XIAOZHI) && s_prod.shell) {
-        bool en = (ctx && ctx->lang_en);
-        mp_shell_toast(s_prod.shell, en ? "Binding unavailable" : "暂无法打开绑定页");
+    mp_shell_open_app(s_prod.shell, MP_APP_XIAOZHI, 0);
+    s_prod.defer_modal_sync = false;
+    if (!system_overlay_active()) {
+        mosaico_rt_set_product_modal(mp_shell_is_modal(s_prod.shell));
     }
 }
 
@@ -532,7 +572,7 @@ static void sync_canvas_and_modal(pocket_adapter_t *p)
     if (!p->shell || !p->fb_pixels) return;
     if (p->defer_modal_sync) {
         p->defer_modal_sync = false;
-        return;
+        if (system_overlay_active()) return;
     }
     if (system_overlay_active()) return;
     mosaico_rt_set_product_modal(mp_shell_is_modal(p->shell));
@@ -1064,7 +1104,7 @@ static void product_event(void *context, const mosaico_product_event_t *event)
                 handle_boot_action(p, ka, p->now_ms);
             }
 #ifdef MOSAICO_PRODUCT_SCENE
-            mosaico_rt_set_product_modal(mp_shell_is_modal(p->shell));
+            sync_product_modal_only(p);
 #else
             sync_canvas_and_modal(p);
 #endif
@@ -1089,7 +1129,7 @@ static void product_event(void *context, const mosaico_product_event_t *event)
 #ifdef MOSAICO_PRODUCT_SCENE
             /* Defer full-screen render to the single 33ms GSP timer (avoids 2-3x redundant
              * synchronous full-frame redraws during touch drag). */
-            mosaico_rt_set_product_modal(mp_shell_is_modal(p->shell));
+            sync_product_modal_only(p);
 #else
             sync_canvas_and_modal(p);
 #endif
@@ -1192,10 +1232,12 @@ static void pocket_step_frame(pocket_adapter_t *p, uint32_t now_ms, uint32_t ela
     bool sys_busy = system_overlay_active();
     if (!p->was_sys_overlay && sys_busy) {
         p->ai_end_on_release = false;
+        p->defer_modal_sync = false;
         mp_mcp_context_changed();
         /* Yield modal gesture ownership so native voice card / Wi-Fi / QR can dismiss cleanly */
         mosaico_rt_set_product_modal(false);
     } else if (p->was_sys_overlay && !sys_busy) {
+        p->defer_modal_sync = false;
         p->shell->ignore_contact = false;
         mosaico_rt_set_product_modal(mp_shell_is_modal(p->shell));
         p->shell->last_fb_clean = false;

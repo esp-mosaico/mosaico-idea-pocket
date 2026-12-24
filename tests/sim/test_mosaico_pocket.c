@@ -2400,6 +2400,120 @@ static void test_christmas_easter_egg(void)
     printf("[PASS] christmas_easter_egg\n");
 }
 
+static unsigned s_xz_wifi_opens = 0u;
+static void xz_test_open_wifi(mp_ctx_t *ctx)
+{
+    (void)ctx;
+    ++s_xz_wifi_opens;
+}
+
+static void test_xiaozhi_binding_qr_and_no_wifi_clutter(void)
+{
+    mp_store_t st;
+    mp_store_defaults(&st);
+    mp_shell_t *sh = (mp_shell_t *)calloc(1, sizeof(mp_shell_t));
+    size_t npx = (size_t)MP_LCD_W * (size_t)MP_LCD_H;
+    uint16_t *px = (uint16_t *)calloc(npx, sizeof(uint16_t));
+    uint16_t *ref = (uint16_t *)calloc(npx, sizeof(uint16_t));
+    assert(sh && px && ref);
+    mp_canvas_t fb;
+    mp_canvas_init(&fb, px, MP_LCD_W, MP_LCD_H);
+    mp_shell_init(sh, &st, NULL);
+    s_xz_wifi_opens = 0u;
+    sh->ctx.open_wifi_setup = xz_test_open_wifi;
+
+    /* 1. URL resolution: default official console URL + custom https:// override */
+    char url[96];
+    mp_ui_xiaozhi_bind_url(NULL, url, sizeof(url));
+    assert(strcmp(url, "https://xiaozhi.me/console/agents") == 0);
+    mp_ui_xiaozhi_bind_url("xiaozhi.me\n169355", url, sizeof(url));
+    assert(strcmp(url, "https://xiaozhi.me/console/agents") == 0);
+    mp_ui_xiaozhi_bind_url("Visit https://custom.example/bind now", url, sizeof(url));
+    assert(strcmp(url, "https://custom.example/bind") == 0);
+
+    /* 2. Online + BIND_REQUIRED renders real high-contrast QR inline (both white + dark modules) */
+    sh->sensors.wifi_online = true;
+    sh->sensors.xiaozhi_ready = false;
+    sh->sensors.xiaozhi_binding_state = MP_XZ_BIND_REQUIRED;
+    snprintf(sh->sensors.xiaozhi_activation_code, sizeof(sh->sensors.xiaozhi_activation_code), "169355");
+    sh->sensors.xiaozhi_status_msg[0] = '\0';
+    mp_shell_open_app(sh, MP_APP_XIAOZHI, 0);
+    mp_shell_render(sh, &fb);
+    int qr_white = 0, qr_dark = 0;
+    for (int y = 94; y < 246; ++y) {
+        for (int x = 48; x < 200; ++x) {
+            uint16_t c = px[(size_t)y * MP_LCD_W + (size_t)x];
+            if (c == MP_C_WHITE) ++qr_white;
+            else if (c == MP_C_BG) ++qr_dark;
+        }
+    }
+    assert(qr_white > 2000 && qr_dark > 2000);
+
+    /* 3. Tapping top-right header or bottom area must NOT invoke open_wifi_setup */
+    mp_shell_pointer(sh, true, 410, 30, 1000u);
+    mp_shell_pointer(sh, false, 410, 30, 1050u);
+    mp_shell_pointer(sh, true, 240, 360, 1100u);
+    mp_shell_pointer(sh, false, 240, 360, 1150u);
+    assert(s_xz_wifi_opens == 0u);
+
+    /* 4. Tapping QR plate zooms to full-screen 264x264 QR; tapping again exits zoom */
+    memcpy(ref, px, npx * sizeof(uint16_t));
+    mp_shell_pointer(sh, true, 124, 170, 1200u);
+    mp_shell_pointer(sh, false, 124, 170, 1250u);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) != 0);
+    int zoom_white = 0, zoom_dark = 0;
+    for (int y = 90; y < 320; ++y) {
+        for (int x = 124; x < 354; ++x) {
+            uint16_t c = px[(size_t)y * MP_LCD_W + (size_t)x];
+            if (c == MP_C_WHITE) ++zoom_white;
+            else if (c == MP_C_BG) ++zoom_dark;
+        }
+    }
+    assert(zoom_white > 8000 && zoom_dark > 8000);
+    mp_shell_pointer(sh, true, 240, 240, 1300u);
+    mp_shell_pointer(sh, false, 240, 240, 1350u);
+    mp_shell_render(sh, &fb);
+    assert(memcmp(ref, px, npx * sizeof(uint16_t)) == 0);
+
+    /* 5. Settings -> AI XiaoZhi renders inline QR and tapping opens zoomed QR cleanly */
+    mp_shell_open_settings(sh, MP_SET_PAGE_XIAOZHI);
+    mp_shell_render(sh, &fb);
+    int set_white = 0, set_dark = 0;
+    for (int y = 124; y < 252; ++y) {
+        for (int x = 40; x < 168; ++x) {
+            uint16_t c = px[(size_t)y * MP_LCD_W + (size_t)x];
+            if (c == MP_C_WHITE) ++set_white;
+            else if (c == MP_C_BG) ++set_dark;
+        }
+    }
+    assert(set_white > 1200 && set_dark > 1200);
+    mp_shell_pointer(sh, true, 240, 410, 1400u);
+    mp_shell_pointer(sh, false, 240, 410, 1450u);
+    assert(!sh->settings_open && sh->active_app == MP_APP_XIAOZHI);
+
+    /* 6. Control Center XiaoZhi bind pill opens XiaoZhi app directly */
+    mp_shell_go_home(sh);
+    mp_shell_set_cc(sh, true);
+    mp_cc_tap(sh, 230, 32);
+    assert(!sh->cc_open && sh->active_app == MP_APP_XIAOZHI);
+
+    /* 7. Offline state still allows Connect Wi-Fi when genuinely disconnected */
+    sh->sensors.wifi_online = false;
+    sh->sensors.xiaozhi_binding_state = MP_XZ_BIND_WAITING_WIFI;
+    sh->sensors.xiaozhi_activation_code[0] = '\0';
+    mp_shell_open_app(sh, MP_APP_XIAOZHI, 0);
+    mp_shell_pointer(sh, true, 240, 340, 1500u);
+    mp_shell_pointer(sh, false, 240, 340, 1550u);
+    assert(s_xz_wifi_opens == 1u);
+
+    mp_shell_deinit(sh);
+    free(ref);
+    free(px);
+    free(sh);
+    printf("[PASS] xiaozhi_binding_qr_and_no_wifi_clutter\n");
+}
+
 int main(void)
 {
     setenv("MP_MARKET_OFFLINE_TEST", "1", 0);
@@ -2433,6 +2547,7 @@ int main(void)
     test_stock_voice();
     test_app_gesture_sweep();
     test_christmas_easter_egg();
+    test_xiaozhi_binding_qr_and_no_wifi_clutter();
     assert(mp_storage_init());
     mp_storage_wipe_pocket();
     mp_storage_deinit();

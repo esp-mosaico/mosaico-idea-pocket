@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define MOSAICO_FW_VERSION "0.9.0-standalone-sim"
+#define MOSAICO_FW_VERSION "0.9.1-standalone-sim"
 
 typedef enum {
     MOSAICO_OFF_REASON_NONE = 0,

@@ -2,14 +2,16 @@
 /**
  * Page 1 Slot 1: AI XiaoZhi Hub (小智).
  * Complete 4-state closed-loop XiaoZhi experience (plus Error recovery):
- *  - State A: Waiting Wi-Fi -> 1-tap Wi-Fi setup (auto-resumes into binding)
- *  - State B: Checking / Connecting -> animated pulse ring + SSID + Switch Wi-Fi
- *  - State C: Binding Required -> huge 6-digit code + 1-tap full-screen QR card
+ *  - State A: Waiting Wi-Fi -> 1-tap Connect Wi-Fi (only when offline)
+ *  - State B: Checking / Connecting -> animated pulse ring + console URL hint
+ *  - State C: Binding Required -> inline scannable QR + full console URL +
+ *             6-digit code + 1-tap full-screen zoomed QR modal
  *  - State D: Online & Ready -> pulsing orange mic + latest dialogue + 4 MCP chips
- *  - State E: Error -> diagnostic status hint + View Bind Code / Wi-Fi Settings
+ *  - State E: Error -> diagnostic hint + console URL + Retry & Scan QR CTA
  */
 #include "mp_apps_decl.h"
 #include "mp_font.h"
+#include "mp_hw_bridge.h"
 #include "mp_icons.h"
 #include "mp_mcp_tools.h"
 #include "mp_theme.h"
@@ -17,6 +19,11 @@
 
 #include <stdio.h>
 #include <string.h>
+
+/* Exact integer multiples of 33 modules (v3 29x29 + 4 quiet-zone modules). */
+#define XZ_QR_INLINE_SIZE 165
+#define XZ_QR_ZOOM_SIZE   264
+#define XZ_QR_STRIDE      ((XZ_QR_ZOOM_SIZE + 7) / 8)
 
 /* Pocket industrial dark surface tokens */
 #define XZ_C_CARD       MP_C_CARD
@@ -38,8 +45,15 @@ typedef enum {
 
 typedef struct {
     uint8_t tab;      /* 0=Voice & Binding, 1=MCP Tools, 2=Rules */
+    bool qr_zoom;     /* Full-screen enlarged binding QR view */
     uint32_t anim_ms; /* Pulse ring & mic breathing timer */
+    int qr_size;
+    char qr_url[96];
+    uint8_t qr_bits[XZ_QR_ZOOM_SIZE * XZ_QR_STRIDE];
 } xiaozhi_state_t;
+
+_Static_assert(sizeof(xiaozhi_state_t) <= MP_APP_STATE_ARENA_BYTES,
+               "xiaozhi_state_t exceeds MP_APP_STATE_ARENA_BYTES");
 
 /* Stored outside shared app_arena so MCP chips that open another app never corrupt
  * the newly entered app's state arena! */
@@ -105,19 +119,37 @@ static void xz_format_bind_code(const char *raw, char *out, size_t cap)
     }
 }
 
+static void xz_ensure_qr(xiaozhi_state_t *st, const char *url, int size)
+{
+    if (!st || !url || !url[0] || size <= 0 || size > XZ_QR_ZOOM_SIZE) return;
+    if (st->qr_size == size && strcmp(st->qr_url, url) == 0) return;
+    st->qr_size = 0;
+    st->qr_url[0] = '\0';
+    if (mp_hw_qr_render(url, size, st->qr_bits, XZ_QR_STRIDE)) {
+        snprintf(st->qr_url, sizeof(st->qr_url), "%s", url);
+        st->qr_size = size;
+    }
+}
+
 static void xz_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
 {
     (void)ctx;
     xiaozhi_state_t *st = (xiaozhi_state_t *)state;
     st->tab = (tab <= 2u) ? tab : 0u;
+    st->qr_zoom = (tab == MP_XZ_TAB_BIND_QR);
     st->anim_ms = 0u;
+    st->qr_size = 0;
+    st->qr_url[0] = '\0';
 }
 
 static void xz_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
 {
-    (void)ctx;
     xiaozhi_state_t *st = (xiaozhi_state_t *)state;
     st->anim_ms += dt_ms;
+    /* Auto-dismiss enlarged QR as soon as device binding completes. */
+    if (st->qr_zoom && ctx && xz_resolve_state(ctx->sensors) == XZ_UI_READY) {
+        st->qr_zoom = false;
+    }
 }
 
 static void xz_open_wifi(mp_ctx_t *ctx)
@@ -131,15 +163,11 @@ static void xz_open_wifi(mp_ctx_t *ctx)
     }
 }
 
-static void xz_open_qr_binding(mp_ctx_t *ctx)
+static void xz_open_qr_zoom(mp_ctx_t *ctx, xiaozhi_state_t *st, bool retry_first)
 {
-    if (!ctx) return;
-    if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_DOUBLE);
-    if (ctx->open_voice_activation) {
-        ctx->open_voice_activation(ctx);
-    } else if (ctx->toast) {
-        ctx->toast(ctx, ctx->lang_en ? "Visit xiaozhi.me to bind" : "访问 xiaozhi.me 输入验证码");
-    }
+    if (retry_first) (void)mp_hw_xiaozhi_retry_binding();
+    if (st) st->qr_zoom = true;
+    if (ctx && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_CLICK);
 }
 
 static void xz_start_voice(mp_ctx_t *ctx)
@@ -153,18 +181,23 @@ static void xz_start_voice(mp_ctx_t *ctx)
     }
 }
 
-static void xz_run_primary_cta(mp_ctx_t *ctx)
+static void xz_run_primary_cta(mp_ctx_t *ctx, xiaozhi_state_t *st)
 {
     if (!ctx) return;
     xz_ui_state_t ui_st = xz_resolve_state(ctx->sensors);
     switch (ui_st) {
     case XZ_UI_NO_WIFI:
-    case XZ_UI_CHECKING:
         xz_open_wifi(ctx);
         break;
+    case XZ_UI_CHECKING:
+        (void)mp_hw_xiaozhi_retry_binding();
+        if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        break;
     case XZ_UI_BIND_REQUIRED:
+        xz_open_qr_zoom(ctx, st, false);
+        break;
     case XZ_UI_ERROR:
-        xz_open_qr_binding(ctx);
+        xz_open_qr_zoom(ctx, st, true);
         break;
     case XZ_UI_READY:
         xz_start_voice(ctx);
@@ -219,12 +252,12 @@ static const char *xz_tool_tip(int i, bool en)
 }
 
 /* Keep all tap targets above the shell's expanded bottom navigation hit area. */
-static const mp_box_t k_connect = {20, 304, 440, 76};
-static const mp_box_t k_switch = {20, 320, 440, 60};
-static const mp_box_t k_bind = {20, 268, 440, 60};
-static const mp_box_t k_wifi = {20, 336, 440, 48};
-static const mp_box_t k_voice = {20, 104, 440, 88};
-static const mp_box_t k_rules = {32, 318, 416, 62};
+static const mp_box_t k_connect  = {20, 304, 440, 76};
+static const mp_box_t k_qr_hit   = {24, 72, 200, 198};
+static const mp_box_t k_url_hit  = {28, 266, 424, 68};
+static const mp_box_t k_retry_qr = {20, 316, 440, 64};
+static const mp_box_t k_voice    = {20, 104, 440, 88};
+static const mp_box_t k_rules    = {32, 318, 416, 62};
 
 static mp_box_t xz_tool_box(int index)
 {
@@ -242,12 +275,21 @@ static void xz_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
     if (!ctx || !state || !ev) return;
     xiaozhi_state_t *st = (xiaozhi_state_t *)state;
 
+    if (st->qr_zoom) {
+        if (ev->type == MP_INP_TAP || ev->type == MP_INP_BOOT_CLICK ||
+            ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT) {
+            st->qr_zoom = false;
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
+        }
+        return;
+    }
+
     if (ev->type == MP_INP_BOOT_CLICK) {
-        xz_run_primary_cta(ctx);
+        xz_run_primary_cta(ctx, st);
         return;
     }
     if (ev->type == MP_INP_SWIPE_LEFT || ev->type == MP_INP_SWIPE_RIGHT) {
-        uint8_t next = mp_clampi((int)st->tab + (ev->type == MP_INP_SWIPE_LEFT ? 1 : -1),0,2);
+        uint8_t next = mp_clampi((int)st->tab + (ev->type == MP_INP_SWIPE_LEFT ? 1 : -1), 0, 2);
         if (st->tab != next && ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         st->tab = next;
         return;
@@ -256,10 +298,6 @@ static void xz_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
 
     if (mp_ui_hit_back(ev->x, ev->y)) {
         if (ctx->go_home) ctx->go_home(ctx);
-        return;
-    }
-    if (mp_ui_hit_header_right(ev->x, ev->y)) {
-        xz_open_wifi(ctx);
         return;
     }
 
@@ -272,7 +310,7 @@ static void xz_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
 
     if (st->tab == 2u) {
         if (mp_box_hit(k_rules, ev->x, ev->y) && ctx->trigger_xiaozhi)
-            ctx->trigger_xiaozhi(ctx,"查联动规则");
+            ctx->trigger_xiaozhi(ctx, "查联动规则");
         return;
     }
     if (st->tab != 0u) {
@@ -289,24 +327,20 @@ static void xz_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
 
     xz_ui_state_t ui_st = xz_resolve_state(ctx->sensors);
     if (ui_st == XZ_UI_NO_WIFI) {
-        /* Big orange Connect Wi-Fi CTA */
+        /* Big orange Connect Wi-Fi CTA (only shown when offline) */
         if (mp_box_hit(k_connect, ev->x, ev->y)) {
             xz_open_wifi(ctx);
         }
     } else if (ui_st == XZ_UI_CHECKING) {
-        /* Secondary Switch Wi-Fi button */
-        if (mp_box_hit(k_switch, ev->x, ev->y)) {
-            xz_open_wifi(ctx);
+        /* No Wi-Fi switch button; tapping the checking card triggers a gentle retry. */
+        if (ev->y >= 72 && ev->y < 380) {
+            (void)mp_hw_xiaozhi_retry_binding();
+            if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         }
     } else if (ui_st == XZ_UI_BIND_REQUIRED) {
-        /* Primary CTA: Show QR Code (1-tap full-screen activation card) */
-        if (mp_box_hit(k_bind, ev->x, ev->y)) {
-            xz_open_qr_binding(ctx);
-            return;
-        }
-        /* Secondary subtle button: Switch Wi-Fi */
-        if (mp_box_hit(k_wifi, ev->x, ev->y)) {
-            xz_open_wifi(ctx);
+        /* Tap QR plate or URL box to enlarge QR full-screen */
+        if (mp_box_hit(k_qr_hit, ev->x, ev->y) || mp_box_hit(k_url_hit, ev->x, ev->y)) {
+            xz_open_qr_zoom(ctx, st, false);
             return;
         }
     } else if (ui_st == XZ_UI_READY) {
@@ -323,13 +357,9 @@ static void xz_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             }
         }
     } else {
-        /* XZ_UI_ERROR: View Bind Code / Wi-Fi Settings */
-        if (mp_box_hit(k_bind, ev->x, ev->y)) {
-            xz_open_qr_binding(ctx);
-            return;
-        }
-        if (mp_box_hit(k_wifi, ev->x, ev->y)) {
-            xz_open_wifi(ctx);
+        /* XZ_UI_ERROR: Retry binding & inspect QR/URL directly */
+        if (mp_box_hit(k_retry_qr, ev->x, ev->y)) {
+            xz_open_qr_zoom(ctx, st, true);
             return;
         }
     }
@@ -337,8 +367,8 @@ static void xz_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
 
 static void xz_render_no_wifi(mp_canvas_t *fb, bool en)
 {
-    mp_gfx_fill_round_rect(fb, 20, 74, 440, 224, 24, XZ_C_CARD);
-    mp_gfx_stroke_round_rect(fb, 20, 74, 440, 224, 24, 1, XZ_C_BORDER, 255);
+    mp_gfx_fill_round_rect(fb, 20, 74, 440, 218, 24, XZ_C_CARD);
+    mp_gfx_stroke_round_rect(fb, 20, 74, 440, 218, 24, 1, XZ_C_BORDER, MP_BORDER_CARD_A);
 
     mp_gfx_fill_circle(fb, 240.0f, 134.0f, 36.0f, XZ_C_ACC_LOW, 255);
     mp_gfx_stroke_circle(fb, 240.0f, 134.0f, 36.0f, 1.5f, XZ_C_ACCENT, 160);
@@ -352,7 +382,7 @@ static void xz_render_no_wifi(mp_canvas_t *fb, bool en)
                              MP_C_TEXT_SEC, 255);
     } else {
         mp_font_draw_aligned(fb, MP_FONT_SM, 32, 234, 416, MP_ALIGN_CENTER,
-                             "连网后自动获取小智绑定码与 MCP 语音服务", MP_C_TEXT_SEC, 255);
+                             "连网后自动获取小智绑定码与扫码入口", MP_C_TEXT_SEC, 255);
     }
 
     mp_ui_action(fb, k_connect, en ? "Connect Wi-Fi" : "连接 Wi-Fi", MP_ACTION_PRIMARY, false);
@@ -360,72 +390,109 @@ static void xz_render_no_wifi(mp_canvas_t *fb, bool en)
 
 static void xz_render_checking(mp_canvas_t *fb, const mp_sensors_t *s, uint32_t anim_ms, bool en)
 {
-    mp_gfx_fill_round_rect(fb, 20, 74, 440, 236, 24, XZ_C_CARD);
-    mp_gfx_stroke_round_rect(fb, 20, 74, 440, 236, 24, 1, XZ_C_BORDER, 255);
+    mp_gfx_fill_round_rect(fb, 20, 68, 440, 314, 24, XZ_C_CARD);
+    mp_gfx_stroke_round_rect(fb, 20, 68, 440, 314, 24, 1, XZ_C_BORDER, MP_BORDER_CARD_A);
 
     /* Dual staggered pulse rings */
     float p1 = (float)(anim_ms % 1400u) / 1400.0f;
     float p2 = (float)((anim_ms + 700u) % 1400u) / 1400.0f;
-    mp_gfx_stroke_circle(fb, 240.0f, 144.0f, 28.0f + p1 * 28.0f, 2.2f,
+    mp_gfx_stroke_circle(fb, 240.0f, 150.0f, 28.0f + p1 * 28.0f, 2.2f,
                          XZ_C_ACCENT, (uint8_t)((1.0f - p1) * 200.0f));
-    mp_gfx_stroke_circle(fb, 240.0f, 144.0f, 28.0f + p2 * 28.0f, 1.8f,
+    mp_gfx_stroke_circle(fb, 240.0f, 150.0f, 28.0f + p2 * 28.0f, 1.8f,
                          XZ_C_ACCENT, (uint8_t)((1.0f - p2) * 160.0f));
-    mp_gfx_fill_circle(fb, 240.0f, 144.0f, 28.0f, XZ_C_ACC_LOW, 255);
-    mp_gfx_stroke_circle(fb, 240.0f, 144.0f, 28.0f, 2.0f, XZ_C_ACCENT, 235);
-    mp_icon_draw_glyph(fb, MP_ICO_XIAOZHI, 240, 144, 34, MP_C_WHITE, XZ_C_ACCENT);
+    mp_gfx_fill_circle(fb, 240.0f, 150.0f, 28.0f, XZ_C_ACC_LOW, 255);
+    mp_gfx_stroke_circle(fb, 240.0f, 150.0f, 28.0f, 2.0f, XZ_C_ACCENT, 235);
+    mp_icon_draw_glyph(fb, MP_ICO_XIAOZHI, 240, 150, 34, MP_C_WHITE, XZ_C_ACCENT);
 
-    mp_font_draw_aligned(fb, MP_FONT_LG, 32, 200, 416, MP_ALIGN_CENTER,
+    mp_font_draw_aligned(fb, MP_FONT_LG, 32, 208, 416, MP_ALIGN_CENTER,
                          en ? "Connecting XiaoZhi..." : "正在连接小智...", MP_C_WHITE, 255);
 
-    if (s && s->wifi_ssid[0] != '\0') {
-        char ssid_line[48];
-        snprintf(ssid_line, sizeof(ssid_line), "Wi-Fi · %.32s", s->wifi_ssid);
-        mp_font_draw_aligned(fb, MP_FONT_SM, 36, 244, 408, MP_ALIGN_CENTER, ssid_line, MP_C_OK, 255);
-    }
     const char *hint = (s && s->xiaozhi_status_msg[0] != '\0')
         ? s->xiaozhi_status_msg
         : (en ? "Checking device activation status..." : "正在验证设备绑定状态...");
-    mp_font_draw_aligned(fb, MP_FONT_SM, 36, 272, 408, MP_ALIGN_CENTER, hint, MP_C_TEXT_SEC, 255);
+    mp_ui_label(fb, (mp_box_t){36, 256, 408, 28}, MP_FONT_SM, MP_ALIGN_CENTER, hint, MP_C_TEXT_SEC);
 
-    mp_ui_action(fb, k_switch, en ? "Switch Wi-Fi" : "切换 Wi-Fi", MP_ACTION_SECONDARY, false);
+    char url[96];
+    mp_ui_xiaozhi_bind_url(s ? s->xiaozhi_status_msg : NULL, url, sizeof(url));
+    mp_gfx_fill_round_rect(fb, 36, 304, 408, 56, 14, XZ_C_CARD_DEEP);
+    mp_gfx_stroke_round_rect(fb, 36, 304, 408, 56, 14, 1, XZ_C_BORDER, MP_BORDER_CARD_A);
+    mp_ui_label(fb, (mp_box_t){44, 308, 392, 22}, MP_FONT_SM, MP_ALIGN_CENTER,
+                en ? "XiaoZhi Console" : "小智控制台链接", MP_C_TEXT_SEC);
+    mp_ui_label(fb, (mp_box_t){44, 332, 392, 24}, MP_FONT_SM, MP_ALIGN_CENTER, url, MP_C_TEXT_TER);
 }
 
-static void xz_render_bind_required(mp_canvas_t *fb, const mp_sensors_t *s, bool en)
+static void xz_render_bind_required(mp_canvas_t *fb, xiaozhi_state_t *st, const mp_sensors_t *s, bool en)
 {
-    mp_gfx_fill_round_rect(fb, 20, 72, 440, 186, 24, XZ_C_CARD);
-    mp_gfx_stroke_round_rect(fb, 20, 72, 440, 186, 24, 1, XZ_C_ACCENT, 190);
-
-    /* Prominent amber/orange status badge */
-    int bw = en ? 186 : 156;
-    int bx = (MP_LCD_W - bw) / 2;
-    mp_gfx_fill_round_rect(fb, bx, 86, bw, 30, 15, XZ_C_ACC_LOW);
-    mp_gfx_stroke_round_rect(fb, bx, 86, bw, 30, 15, 1, MP_C_WARN, 220);
-    mp_gfx_fill_circle(fb, (float)(bx + 16), 101.0f, 4.5f, MP_C_WARN, 255);
-    int sm_lh = mp_font_line_height(MP_FONT_SM);
-    mp_font_draw_aligned(fb, MP_FONT_SM, bx + 20, 86 + (30 - sm_lh) / 2, bw - 26, MP_ALIGN_CENTER,
-                         en ? "LINK REQUIRED" : "待绑定设备", MP_C_WARN, 255);
-
-    /* Huge crisp 6-digit binding code */
-    char code_fmt[24];
+    char url[96], code_fmt[24];
+    mp_ui_xiaozhi_bind_url(s ? s->xiaozhi_status_msg : NULL, url, sizeof(url));
     xz_format_bind_code(s ? s->xiaozhi_activation_code : NULL, code_fmt, sizeof(code_fmt));
-    mp_font_draw_aligned(fb, MP_FONT_DISP_48, 24, 132, 432, MP_ALIGN_CENTER,
-                         code_fmt, MP_C_WHITE, 255);
+    xz_ensure_qr(st, url, XZ_QR_INLINE_SIZE);
 
-    mp_font_draw_aligned(fb, MP_FONT_SM, 28, 200, 424, MP_ALIGN_CENTER,
-                         en ? "Visit xiaozhi.me & enter code" : "访问 xiaozhi.me 输入验证码",
-                         MP_C_TEXT_TER, 255);
-    if (s && s->wifi_ssid[0] != '\0') {
-        char net_sub[48];
-        snprintf(net_sub, sizeof(net_sub), "Wi-Fi · %.32s", s->wifi_ssid);
-        mp_font_draw_aligned(fb, MP_FONT_SM, 36, 228, 408, MP_ALIGN_CENTER,
-                             net_sub, MP_C_TEXT_SEC, 255);
-    }
+    /* Unified OLED binding card spanning cleanly between header and bottom tabs */
+    mp_gfx_fill_round_rect(fb, 20, 66, 440, 318, 24, XZ_C_CARD);
+    mp_gfx_stroke_round_rect(fb, 20, 66, 440, 318, 24, 1, XZ_C_ACCENT, 155);
 
-    /* Big orange 1-tap full-screen QR binding CTA */
-    mp_ui_action(fb, k_bind, en ? "Show QR Code" : "全屏扫码绑定", MP_ACTION_PRIMARY, false);
+    /* Left: instant-scan crisp 165x165 QR inside 177x177 pure white plate */
+    mp_ui_qr_card(fb, 36, 82, 177, 14,
+                  st->qr_size == XZ_QR_INLINE_SIZE ? st->qr_bits : NULL,
+                  st->qr_size == XZ_QR_INLINE_SIZE ? st->qr_size : 0,
+                  XZ_QR_STRIDE, XZ_C_ACCENT);
 
-    /* Secondary subtle Switch Wi-Fi button */
-    mp_ui_action(fb, k_wifi, en ? "Switch Wi-Fi" : "切换 Wi-Fi", MP_ACTION_SECONDARY, false);
+    /* Right column: status badge + crisp 6-digit code + scan/zoom guidance */
+    int rx = 228, rw = 216;
+    int bw = en ? 180 : 146;
+    mp_gfx_fill_round_rect(fb, rx, 82, bw, 28, 14, XZ_C_ACC_LOW);
+    mp_gfx_stroke_round_rect(fb, rx, 82, bw, 28, 14, 1, MP_C_WARN, 210);
+    mp_gfx_fill_circle(fb, (float)(rx + 15), 96.0f, 4.0f, MP_C_WARN, 255);
+    mp_ui_label(fb, (mp_box_t){rx + 26, 82, bw - 34, 28}, MP_FONT_SM, MP_ALIGN_LEFT,
+                en ? "LINK REQUIRED" : "待绑定设备", MP_C_WARN);
+
+    mp_ui_label(fb, (mp_box_t){rx, 120, rw, 22}, MP_FONT_SM, MP_ALIGN_LEFT,
+                en ? "6-DIGIT CODE" : "6 位验证码", MP_C_TEXT_SEC);
+
+    mp_font_id_t code_font = (mp_font_measure(MP_FONT_DISP_48, code_fmt) <= rw)
+                           ? MP_FONT_DISP_48 : MP_FONT_LG;
+    mp_ui_label(fb, (mp_box_t){rx, 146, rw, 44}, code_font, MP_ALIGN_LEFT, code_fmt, MP_C_WHITE);
+
+    mp_ui_label(fb, (mp_box_t){rx, 200, rw, 24}, MP_FONT_SM, MP_ALIGN_LEFT,
+                en ? "Scan & add device" : "扫码打开控制台输入", MP_C_TEXT_TER);
+    mp_ui_label(fb, (mp_box_t){rx, 228, rw, 24}, MP_FONT_SM, MP_ALIGN_LEFT,
+                en ? "Tap QR to enlarge" : "点击二维码放大", XZ_C_ACCENT);
+
+    /* Full-width direct console URL pill (100% untruncated, readable at a glance) */
+    mp_gfx_fill_round_rect(fb, 34, 272, 412, 58, 14, XZ_C_CARD_DEEP);
+    mp_gfx_stroke_round_rect(fb, 34, 272, 412, 58, 14, 1, XZ_C_BORDER, MP_BORDER_CARD_A);
+    mp_ui_label(fb, (mp_box_t){44, 276, 392, 22}, MP_FONT_SM, MP_ALIGN_CENTER,
+                en ? "Console URL" : "控制台链接", MP_C_TEXT_SEC);
+    mp_ui_label(fb, (mp_box_t){42, 300, 396, 26}, MP_FONT_SM, MP_ALIGN_CENTER, url, MP_C_TEXT);
+
+    /* Concise 3-step binding reminder */
+    mp_ui_label(fb, (mp_box_t){28, 342, 424, 30}, MP_FONT_SM, MP_ALIGN_CENTER,
+                en ? "Open link → Add device → Enter code"
+                   : "打开链接登录 → 添加设备 → 输入验证码",
+                MP_C_TEXT_SEC);
+}
+
+static void xz_render_qr_zoom(mp_canvas_t *fb, xiaozhi_state_t *st, const mp_sensors_t *s, bool en)
+{
+    char url[96], code_fmt[24], code_line[40];
+    mp_ui_xiaozhi_bind_url(s ? s->xiaozhi_status_msg : NULL, url, sizeof(url));
+    xz_format_bind_code(s ? s->xiaozhi_activation_code : NULL, code_fmt, sizeof(code_fmt));
+    xz_ensure_qr(st, url, XZ_QR_ZOOM_SIZE);
+
+    mp_canvas_clear(fb, MP_C_BG);
+    mp_ui_header(fb, en ? "Scan to Bind" : "扫码绑定小智", true, NULL);
+
+    mp_ui_qr_card(fb, 104, 62, 272, 18,
+                  st->qr_size == XZ_QR_ZOOM_SIZE ? st->qr_bits : NULL,
+                  st->qr_size == XZ_QR_ZOOM_SIZE ? st->qr_size : 0,
+                  XZ_QR_STRIDE, XZ_C_ACCENT);
+
+    mp_ui_label(fb, (mp_box_t){24, 354, 432, 26}, MP_FONT_SM, MP_ALIGN_CENTER, url, XZ_C_ACCENT);
+    snprintf(code_line, sizeof(code_line), en ? "CODE  %s" : "验证码  %s", code_fmt);
+    mp_ui_label(fb, (mp_box_t){24, 384, 432, 42}, MP_FONT_LG, MP_ALIGN_CENTER, code_line, MP_C_WHITE);
+    mp_ui_label(fb, (mp_box_t){24, 434, 432, 26}, MP_FONT_SM, MP_ALIGN_CENTER,
+                en ? "Tap anywhere to return" : "点击任意处返回", MP_C_TEXT_SEC);
 }
 
 static void xz_render_ready(mp_canvas_t *fb, const mp_sensors_t *s, uint32_t anim_ms, bool en)
@@ -501,44 +568,47 @@ static void xz_render_ready(mp_canvas_t *fb, const mp_sensors_t *s, uint32_t ani
 
 static void xz_render_error(mp_canvas_t *fb, const mp_sensors_t *s, bool en)
 {
-    mp_gfx_fill_round_rect(fb, 20, 74, 440, 196, 24, XZ_C_CARD);
-    mp_gfx_stroke_round_rect(fb, 20, 74, 440, 196, 24, 1, XZ_C_ERR_TXT, 170);
+    mp_gfx_fill_round_rect(fb, 20, 72, 440, 232, 24, XZ_C_CARD);
+    mp_gfx_stroke_round_rect(fb, 20, 72, 440, 232, 24, 1, XZ_C_ERR_TXT, 165);
 
     int bw = en ? 154 : 136;
     int bx = (MP_LCD_W - bw) / 2;
-    mp_gfx_fill_round_rect(fb, bx, 90, bw, 32, 16, XZ_C_ERR_LOW);
-    mp_gfx_stroke_round_rect(fb, bx, 90, bw, 32, 16, 1, XZ_C_ERR_TXT, 200);
-    int sm_lh = mp_font_line_height(MP_FONT_SM);
-    mp_font_draw_aligned(fb, MP_FONT_SM, bx, 90 + (32 - sm_lh) / 2, bw, MP_ALIGN_CENTER,
-                         en ? "LINK ERROR" : "连接异常", XZ_C_ERR_TXT, 255);
+    mp_gfx_fill_round_rect(fb, bx, 88, bw, 30, 15, XZ_C_ERR_LOW);
+    mp_gfx_stroke_round_rect(fb, bx, 88, bw, 30, 15, 1, XZ_C_ERR_TXT, 200);
+    mp_ui_label(fb, (mp_box_t){bx, 88, bw, 30}, MP_FONT_SM, MP_ALIGN_CENTER,
+                en ? "LINK ERROR" : "连接异常", XZ_C_ERR_TXT);
 
-    mp_font_draw_aligned(fb, MP_FONT_LG, 32, 138, 416, MP_ALIGN_CENTER,
+    mp_font_draw_aligned(fb, MP_FONT_LG, 32, 132, 416, MP_ALIGN_CENTER,
                          en ? "XiaoZhi Unavailable" : "小智服务连接异常", MP_C_WHITE, 255);
 
     const char *msg = (s && s->xiaozhi_status_msg[0] != '\0')
         ? s->xiaozhi_status_msg
-        : (en ? "Connection error, please check network." : "连接异常，请检查网络");
-    mp_font_draw_wrapped(fb, MP_FONT_SM, 36, 184, 408, 2, msg, MP_C_TEXT_SEC, 255);
+        : (en ? "Unable to reach XiaoZhi service." : "暂无法连接小智服务，请稍后重试");
+    mp_font_draw_wrapped(fb, MP_FONT_SM, 36, 178, 408, 2, msg, MP_C_TEXT_SEC, 255);
 
-    if (s && s->wifi_ssid[0] != '\0') {
-        char net_sub[48];
-        snprintf(net_sub, sizeof(net_sub), "Wi-Fi · %.32s", s->wifi_ssid);
-        mp_font_draw_aligned(fb, MP_FONT_SM, 36, 238, 408, MP_ALIGN_CENTER, net_sub, MP_C_TEXT_TER, 255);
-    }
+    char url[96];
+    mp_ui_xiaozhi_bind_url(s ? s->xiaozhi_status_msg : NULL, url, sizeof(url));
+    mp_gfx_fill_round_rect(fb, 36, 238, 408, 50, 14, XZ_C_CARD_DEEP);
+    mp_gfx_stroke_round_rect(fb, 36, 238, 408, 50, 14, 1, XZ_C_BORDER, MP_BORDER_CARD_A);
+    mp_ui_label(fb, (mp_box_t){44, 238, 392, 50}, MP_FONT_SM, MP_ALIGN_CENTER, url, MP_C_TEXT_TER);
 
-    mp_ui_action(fb, k_bind, en ? "View Bind Code" : "查看绑定码", MP_ACTION_PRIMARY, false);
-    mp_ui_action(fb, k_wifi, en ? "Wi-Fi Settings" : "Wi-Fi 设置", MP_ACTION_SECONDARY, false);
+    mp_ui_action(fb, k_retry_qr, en ? "Retry & Scan QR" : "重试并扫码绑定", MP_ACTION_PRIMARY, false);
 }
 
 static void xz_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
 {
     if (!ctx || !state || !fb) return;
-    const xiaozhi_state_t *st = (const xiaozhi_state_t *)state;
+    xiaozhi_state_t *st = (xiaozhi_state_t *)state;
     const mp_sensors_t *s = ctx->sensors;
     bool en = ctx->lang_en;
 
+    if (st->qr_zoom) {
+        xz_render_qr_zoom(fb, st, s, en);
+        return;
+    }
+
     mp_canvas_clear(fb, MP_C_BG);
-    mp_ui_header(fb, en ? "XiaoZhi" : "小智", true, "Wi-Fi");
+    mp_ui_header(fb, en ? "XiaoZhi" : "小智", true, NULL);
 
     if (st->tab == 0u) {
         xz_ui_state_t ui_st = xz_resolve_state(s);
@@ -550,7 +620,7 @@ static void xz_render(mp_ctx_t *ctx, void *state, mp_canvas_t *fb)
             xz_render_checking(fb, s, st->anim_ms, en);
             break;
         case XZ_UI_BIND_REQUIRED:
-            xz_render_bind_required(fb, s, en);
+            xz_render_bind_required(fb, st, s, en);
             break;
         case XZ_UI_READY:
             xz_render_ready(fb, s, st->anim_ms, en);

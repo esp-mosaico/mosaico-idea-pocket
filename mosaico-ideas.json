@@ -29,7 +29,7 @@
       }
     ]
   },
-  "firmware": "build_esp32s31/mosaico_mosaico_pocket-v1.2.0-vibe-compat.irisfw",
+  "firmware": "build_esp32s31/mosaico_mosaico_pocket-v1.2.1-vibe-compat.irisfw",
   "website": {
     "readme": "website/README.md",
     "changelog": "website/CHANGELOG.md",

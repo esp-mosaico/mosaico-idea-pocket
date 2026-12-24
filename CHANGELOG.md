@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.2.1 — 2026-12-24
+
+- **Wi-Fi provisioning reliability & system overlay handoff (`main/product_content_adapter.c`, `mosaico-idea-sdk` `v0.9.1`)**:
+  - Updated `product_content_adapter.c` to close active Pocket shell overlays (Settings, Control Center, switcher, voice panel, notices) and defer `product_modal` re-assertion across the initiating `ACTIVITY_TOUCH(UP)` frame when handing off to system Wi-Fi setup, system panel, or voice activation; restores modal state with a toast if the system entrypoint refuses.
+  - Built against [`mosaico-idea-sdk` `v0.9.1`](https://github.com/esp-mosaico/mosaico-idea-sdk/releases/tag/v0.9.1): fixes offline STA reconnect blocking Wi-Fi scans (`ESP_ERR_WIFI_STATE`), adds a direct R60-safe `"用手机扫码配网"` SoftAP QR entry and empty-list state on the 3-row Wi-Fi picker, adds a lock-free scan generation guard so manual rescans (`↻`) never flash stale rows underneath a tap, restores `WIFI_STORAGE_FLASH` across SoftAP→STA transitions, and blocks Control Center pull-down during setup.
+- **Settings → Wi-Fi first-screen ergonomics (`main/apps/system/app_settings.c`)**:
+  - Moved the primary Wi-Fi setup action button (`手机 / 键盘配网` / `切换网络 / 手机配网`) directly below the top Wi-Fi status card so it is immediately visible and tappable on Screen 1 without scrolling past nearby APs.
+- **Regression tests & CI**: Updated `tests/sim/test_product_adapter.c` for Settings→Wi-Fi touch handoff and pinned `.github/workflows/host-ci.yml` SDK integration to `mosaico-idea-sdk@v0.9.1`.
+- **Prebuilt `.irisfw` release**: Published silicon-verified `mosaico-pocket-v1.2.1.irisfw` (`6,439,538 B`, `minimum_recovery_version: 0.3.0`, SHA-256 `bcb6657767abb13002ad1755e30c6204d7cae4f9d2bd5d1391bbac10e90b4a2c`) on GitHub Releases alongside `SHA256SUMS.txt`.
+
 ## 1.2.0 — 2026-12-18
 
 - **Mosaico IDEA SDK `v0.9.0` migration (`>=0.9.0`) & zero build patches**: Migrated Mosaico Pocket onto the open-source [`mosaico-idea-sdk`](https://github.com/esp-mosaico/mosaico-idea-sdk) `v0.9.0` reusable components (`mosaico_gfx`, `mosaico_theme`, `mosaico_canvas_font`, `mosaico_audio`, `mosaico_dsp`, `mosaico_jpeg`, `mosaico_zlib`, `mosaico_tz`, `mosaico_calendar`, `mosaico_nand_storage`, `mosaico_web_assets.cmake`, and `mosaico_host_components.cmake`), removing all 24 build-time monkey patches under `tools/build_patches/`.

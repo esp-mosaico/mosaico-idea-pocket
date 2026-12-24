@@ -133,6 +133,28 @@ int main(int argc, char **argv)
             mp_shell_tick(sh, 3000u + id * 100, 33);
             mp_review_begin(d->slug);
             snap(sh, &fb, out_dir, d->slug);
+            if (id == MP_APP_XIAOZHI && !strcmp(filter, "xiaozhi")) {
+                sh->sensors.wifi_online = true;
+                sh->sensors.xiaozhi_ready = false;
+                sh->sensors.xiaozhi_binding_state = MP_XZ_BIND_REQUIRED;
+                snprintf(sh->sensors.xiaozhi_activation_code, sizeof(sh->sensors.xiaozhi_activation_code), "169355");
+                sh->sensors.xiaozhi_status_msg[0] = '\0';
+                mp_shell_tick(sh, 4100u, 33u);
+                mp_review_begin("xiaozhi-bind");
+                snap(sh, &fb, out_dir, "xiaozhi-bind");
+                /* Tap inline QR plate to inspect full-screen zoomed QR */
+                mp_shell_pointer(sh, true, 124, 170, 4200u);
+                mp_shell_pointer(sh, false, 124, 170, 4250u);
+                mp_shell_tick(sh, 4300u, 33u);
+                mp_review_begin("xiaozhi-zoom");
+                snap(sh, &fb, out_dir, "xiaozhi-zoom");
+                /* Also inspect Settings -> AI XiaoZhi bind card */
+                mp_shell_open_settings(sh, MP_SET_PAGE_XIAOZHI);
+                mp_shell_tick(sh, 4400u, 33u);
+                mp_review_begin("settings-xiaozhi-bind");
+                snap(sh, &fb, out_dir, "settings-xiaozhi-bind");
+                mp_shell_close_settings(sh);
+            }
             if (id == MP_APP_VAULT && !strcmp(filter, "vault")) {
                 const struct { int x, y; const char *name; } steps[] = {
                     {405, 26, "vault-send"}, {-1, 0, "vault-receive"}, {34, 25, NULL},

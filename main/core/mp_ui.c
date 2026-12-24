@@ -602,3 +602,60 @@ void mp_ui_icon_button(mp_canvas_t *c, mp_box_t b, mp_icon_id_t icon, bool activ
     mp_icon_draw_glyph(c, icon, b.x + b.w/2, b.y + b.h/2, size*2/3, MP_C_WHITE,
                        active ? MP_C_WHITE : MP_C_ORANGE);
 }
+
+void mp_ui_qr_card(mp_canvas_t *c, int box_x, int box_y, int box_w, int radius,
+                   const uint8_t *bits, int qr_size, int stride, uint16_t reticle_col)
+{
+    if (!c || !c->pixels || box_w <= 0) return;
+    mp_gfx_fill_round_rect(c, box_x, box_y, box_w, box_w, radius, MP_C_WHITE);
+    if (bits && qr_size > 0 && stride > 0) {
+        int pad = (box_w - qr_size) / 2;
+        int qx = box_x + pad;
+        int qy = box_y + pad;
+        int x0 = mp_clampi(qx, c->clip.x0, c->clip.x1);
+        int y0 = mp_clampi(qy, c->clip.y0, c->clip.y1);
+        int x1 = mp_clampi(qx + qr_size, c->clip.x0, c->clip.x1);
+        int y1 = mp_clampi(qy + qr_size, c->clip.y0, c->clip.y1);
+        for (int py = y0; py < y1; ++py) {
+            const uint8_t *row = &bits[(py - qy) * stride];
+            uint16_t *dst = &c->pixels[py * c->width];
+            for (int px = x0; px < x1; ++px) {
+                int x = px - qx;
+                if (row[x >> 3] & (uint8_t)(0x80u >> (x & 7))) dst[px] = MP_C_BG;
+            }
+        }
+        mp_canvas_mark_dirty(c, x0, y0, x1 - x0, y1 - y0);
+    }
+    if (reticle_col) {
+        const int pad = 4, arm = 12;
+        int bx0 = box_x - pad, by0 = box_y - pad;
+        int bx1 = box_x + box_w + pad, by1 = box_y + box_w + pad;
+        mp_gfx_line(c, (float)bx0, (float)by0, (float)(bx0 + arm), (float)by0, 2.0f, reticle_col, 210u);
+        mp_gfx_line(c, (float)bx0, (float)by0, (float)bx0, (float)(by0 + arm), 2.0f, reticle_col, 210u);
+        mp_gfx_line(c, (float)bx1, (float)by0, (float)(bx1 - arm), (float)by0, 2.0f, reticle_col, 210u);
+        mp_gfx_line(c, (float)bx1, (float)by0, (float)bx1, (float)(by0 + arm), 2.0f, reticle_col, 210u);
+        mp_gfx_line(c, (float)bx0, (float)by1, (float)(bx0 + arm), (float)by1, 2.0f, reticle_col, 210u);
+        mp_gfx_line(c, (float)bx0, (float)by1, (float)bx0, (float)(by1 - arm), 2.0f, reticle_col, 210u);
+        mp_gfx_line(c, (float)bx1, (float)by1, (float)(bx1 - arm), (float)by1, 2.0f, reticle_col, 210u);
+        mp_gfx_line(c, (float)bx1, (float)by1, (float)bx1, (float)(by1 - arm), 2.0f, reticle_col, 210u);
+    }
+}
+
+void mp_ui_xiaozhi_bind_url(const char *status_msg, char *out, size_t cap)
+{
+    if (!out || cap == 0u) return;
+    if (status_msg && status_msg[0]) {
+        const char *p = strstr(status_msg, "https://");
+        if (!p) p = strstr(status_msg, "http://");
+        if (p) {
+            size_t n = 0u;
+            while (p[n] && (unsigned char)p[n] > 0x20u && n + 1u < cap) ++n;
+            if (n >= 10u) {
+                memcpy(out, p, n);
+                out[n] = '\0';
+                return;
+            }
+        }
+    }
+    snprintf(out, cap, "https://xiaozhi.me/console/agents");
+}

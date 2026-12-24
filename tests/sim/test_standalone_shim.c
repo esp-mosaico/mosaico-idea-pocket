@@ -50,7 +50,7 @@ static void test_product_contract_shim(void)
 
     mosaico_content_adapter_t adapter = {
         .id = "mosaico-pocket",
-        .version = "1.2.0",
+        .version = "1.2.1",
         .themes = k_themes,
         .theme_count = 1u,
         .default_theme = 0u,
@@ -119,7 +119,7 @@ static void test_product_contract_shim(void)
         .abi_version = MOSAICO_PRODUCT_CONTRACT_ABI_VERSION,
         .struct_size = sizeof(mosaico_product_contract_t),
         .product_id = "mosaico-pocket",
-        .product_version = "1.2.0",
+        .product_version = "1.2.1",
         .product_name_zh = "Mosaico Pocket",
         .product_name_en = "Mosaico Pocket",
         .capabilities = desc.capabilities,

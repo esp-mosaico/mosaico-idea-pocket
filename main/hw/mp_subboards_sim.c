@@ -807,6 +807,11 @@ bool mp_hw_qr_render(const char *text, int size, uint8_t *bits, int stride)
     return mosaico_qr_render(text, (uint32_t)strlen(text), (int32_t)size, true, bits, (int32_t)stride);
 }
 
+bool mp_hw_xiaozhi_retry_binding(void)
+{
+    return false;
+}
+
 void mp_hw_wifi_scan_start(mp_ctx_t *ctx)
 {
     (void)ctx;

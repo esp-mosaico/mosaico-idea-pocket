@@ -147,6 +147,13 @@ static inline void mp_ui_home_indicator(mp_canvas_t *c, uint8_t alpha)
 /* One-line toast pill (1.7s feedback). */
 void mp_ui_toast(mp_canvas_t *c, const char *msg, bool at_top);
 
+/* Crisp white QR plate with centered 1-bit bitmap and optional L-corner reticles. */
+void mp_ui_qr_card(mp_canvas_t *c, int box_x, int box_y, int box_w, int radius,
+                   const uint8_t *bits, int qr_size, int stride, uint16_t reticle_col);
+
+/* Resolve official XiaoZhi console URL (honors custom https:// URL if present in status_msg). */
+void mp_ui_xiaozhi_bind_url(const char *status_msg, char *out, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

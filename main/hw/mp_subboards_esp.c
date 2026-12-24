@@ -2394,6 +2394,11 @@ bool mp_hw_qr_render(const char *text, int size, uint8_t *bits, int stride)
     return mosaico_qr_render(text, (uint32_t)strlen(text), (int32_t)size, true, bits, (int32_t)stride);
 }
 
+bool mp_hw_xiaozhi_retry_binding(void)
+{
+    return mosaico_voice_binding_retry();
+}
+
 #ifdef ESP_PLATFORM
 #define MP_WIFI_RICH_MAX 16u
 static mp_wifi_ap_rich_t *s_wifi_rich_stage;

@@ -153,6 +153,8 @@ typedef enum {
     MP_XZ_BIND_ERROR = 5,
 } mp_xz_bind_state_t;
 
+#define MP_XZ_TAB_BIND_QR 3u
+
 typedef struct {
     /* Time */
     uint16_t year;

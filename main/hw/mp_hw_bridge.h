@@ -77,6 +77,7 @@ bool mp_hw_transfer_ble_start(void);
 void mp_hw_transfer_ble_stop(void);
 void mp_hw_transfer_get_status(mp_transfer_status_t *out);
 bool mp_hw_qr_render(const char *text, int size, uint8_t *bits, int stride);
+bool mp_hw_xiaozhi_retry_binding(void);
 
 /* Hardware action primitives */
 void mp_hw_haptic(mp_ctx_t *ctx, mp_haptic_t pat);

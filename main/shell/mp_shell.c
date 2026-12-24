@@ -234,6 +234,7 @@ void mp_shell_deinit(mp_shell_t *sh)
     mp_mcp_context_changed();
     while (sh->recent_count) mp_session_forget(sh, sh->recent_apps[0]);
     mp_services_stop(&sh->ctx);
+    mp_settings_deinit();
     mp_audio_deinit(&sh->audio);
     if (sh->arena_owned && sh->app_arena) {
         free(sh->app_arena);

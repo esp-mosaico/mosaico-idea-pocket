@@ -401,6 +401,7 @@ bool mp_voice_overlay_tap(mp_shell_t *sh, int x, int y);
 void mp_shell_feedback(mp_ctx_t *ctx);
 void mp_shell_detent(mp_ctx_t *ctx, int previous, int next, int step, int min, int max);
 void mp_settings_init_ui(mp_settings_ui_t *ui, uint8_t initial_page);
+void mp_settings_deinit(void);
 bool mp_settings_back(mp_ctx_t *ctx, mp_settings_ui_t *ui);
 void mp_settings_tick(mp_ctx_t *ctx, mp_settings_ui_t *ui, uint32_t dt_ms);
 void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *fb);

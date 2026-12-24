@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.22.1)
-set(PROJECT_VER "1.2.0")
+set(PROJECT_VER "1.2.1")
 set(MOSAICO_PRODUCT_SCAFFOLD_REVISION_IMPLEMENTED 5)
 set(MOSAICO_BUILD_PROFILE "application" CACHE STRING
     "Application firmware")

@@ -17,6 +17,8 @@ static unsigned s_saves = 0u;
 static bool s_modal = false;
 static bool s_managed_startup = false;
 static bool s_status_bar_visible = true;
+static unsigned s_wifi_setup_opens = 0u;
+static bool s_wifi_setup_allow = true;
 
 bool mosaico_board_product_state_save(void)
 {
@@ -43,9 +45,33 @@ bool mosaico_rt_set_speaker_muted(bool muted) { s_state.speaker_muted = muted; r
 bool mosaico_rt_set_haptic_feedback(bool on) { s_state.haptic_feedback = on; return true; }
 void mosaico_rt_set_ui_sounds(bool on) { s_state.sounds = on; }
 bool mosaico_rt_set_idle_sleep_option(mosaico_idle_sleep_option_t opt) { (void)opt; return true; }
-bool mosaico_rt_open_wifi_setup(void) { return true; }
+bool mosaico_rt_open_wifi_setup(void)
+{
+    if (!s_wifi_setup_allow || s_modal) return false;
+    ++s_wifi_setup_opens;
+    s_state.boot_stage = 2u;
+    return true;
+}
 bool mosaico_rt_open_control_center(void) { return !s_modal; }
 bool mosaico_rt_product_voice_toggle(void) { return true; }
+
+static void touch_edge(const mosaico_product_descriptor_t *product, int16_t x, int16_t y,
+                       bool pressed, uint32_t ts)
+{
+    const mosaico_product_activity_payload_t activity = {
+        .x = x,
+        .y = y,
+        .source = MOSAICO_PRODUCT_ACTIVITY_TOUCH,
+        .pressed = pressed ? 1u : 0u,
+    };
+    mosaico_product_event_t event = {
+        .type = MOSAICO_PRODUCT_EVENT_ACTIVITY,
+        .timestamp_ms = ts,
+        .payload_size = sizeof(activity),
+    };
+    memcpy(event.payload, &activity, sizeof(activity));
+    product->ops->on_event(product->context, &event);
+}
 
 static void key_edge(const mosaico_product_descriptor_t *product, int16_t key, bool pressed, uint32_t ts)
 {
@@ -150,6 +176,28 @@ int main(void)
     product->ops->on_frame(product->context, &ctx, 4200u, 33u);
     assert(s_state.off);
     s_state.off = false;
+
+    /* Opening Wi-Fi setup from Settings must release product_modal and keep it
+     * released even immediately after ACTIVITY_TOUCH(UP) returns. */
+    key_edge(product, 1, true, 4300u);
+    product->ops->on_frame(product->context, &ctx, 5000u, 33u);
+    key_edge(product, 1, false, 5050u);
+    /* Tap row 0 ("Wi-Fi") in Vibe Mode Settings root (x=240, y=130) */
+    touch_edge(product, 240, 130, true, 5100u);
+    touch_edge(product, 240, 130, false, 5150u);
+    /* Tap primary Wi-Fi setup button right below status card (cy=102..160 -> screen y=198..256, hit y=226) */
+    touch_edge(product, 240, 226, true, 5200u);
+    touch_edge(product, 240, 226, false, 5250u);
+    assert(s_wifi_setup_opens == 1u);
+    assert(s_state.boot_stage == 2u);
+    assert(!s_modal);
+    product->ops->on_frame(product->context, &ctx, 5300u, 33u);
+    assert(!s_modal);
+
+    /* Exiting Wi-Fi setup restores product_modal cleanly on the next frame */
+    s_state.boot_stage = 0u;
+    product->ops->on_frame(product->context, &ctx, 5350u, 33u);
+    assert(s_modal);
 
     /* Voice overlay event arrives cleanly */
     mosaico_product_voice_event_t ve = {.status = MOSAICO_PRODUCT_VOICE_LISTENING};

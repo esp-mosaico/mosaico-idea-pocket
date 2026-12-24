@@ -340,8 +340,8 @@ bool mp_cc_tap(mp_shell_t *sh, int x, int y)
             if (sh->ctx.open_wifi_setup) sh->ctx.open_wifi_setup(&sh->ctx);
             else mp_shell_toast(sh, en ? "Connect Wi-Fi first" : "先连接无线网络");
         } else if (bind == MP_XZ_BIND_REQUIRED || s->xiaozhi_activation_code[0] != '\0') {
-            if (sh->ctx.open_voice_activation) sh->ctx.open_voice_activation(&sh->ctx);
-            else mp_shell_toast(sh, en ? "View XiaoZhi bind code" : "查看小智绑定码");
+            if (sh->ctx.open_app) sh->ctx.open_app(&sh->ctx, MP_APP_XIAOZHI, 0);
+            else if (sh->ctx.open_voice_activation) sh->ctx.open_voice_activation(&sh->ctx);
         } else {
             if (sh->ctx.trigger_xiaozhi) sh->ctx.trigger_xiaozhi(&sh->ctx, NULL);
             else mp_shell_toast(sh, en ? "Hold AI key for XiaoZhi" : "长按 AI 键随时唤醒");

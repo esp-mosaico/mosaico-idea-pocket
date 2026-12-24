@@ -9,7 +9,7 @@
 
 ![Mosaico Pocket 总览](./website/covers/cover-hero.png)
 
-Mosaico Pocket v1.2.0 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLED 触摸屏）打造的一体化掌上工具箱与微应用桌面套件，基于 **Mosaico IDEA SDK**（`ABI v3`，脚手架第 5 版）构建。
+Mosaico Pocket v1.2.1 是面向 ESP32-S31 Mosaico 硬件平台（`480x480` AMOLED 触摸屏）打造的一体化掌上工具箱与微应用桌面套件，基于 **Mosaico IDEA SDK**（`ABI v3`，脚手架第 5 版）构建。
 
 系统内置 **43 款微应用**（**36 款内置 + 7 款自动发现组件应用**：3D 魔方、3D 跑车/星轨、个人工牌、城市电台、谁是卧底、网络测速与网易云音乐），分布在 **7 个主题桌面页** 与 **3 槽位首页快捷栏**（默认放置小智、相机、系统设置），采用 64 KiB PSRAM 共享应用状态区、按实际经过时间推进的后台计时与流式音频、25 Hz 麦克风音频 DSP 管线、7 个小智 MCP 入口以及中英双语界面，并提供完整的主机端 20 项 ASan+UBSan 单元测试与浏览器交互仿真器。
 
