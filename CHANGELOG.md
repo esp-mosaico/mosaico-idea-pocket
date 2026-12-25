@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.3.2 — 2026-12-25
+
+- **Zero-stutter NetEase Cloud Music & XiaoZhi playback (`main/hw/mp_netease_net.c`, `main/apps/music/netease/*`, `main/product_content_adapter.c`, `sdkconfig.defaults`, `mosaico-idea-sdk` `v0.9.4`)**:
+  - Decoupled HTTP/TLS MP3 fetching (`mp_ncm_rx`, Core 0 Prio 5) from local decoding via a lock-free `256 KiB` PSRAM byte ring (~16.4 s @ 128 kbps) + 4.1 s PCM ring, upgraded native ESP32-S31 Wi-Fi/LWIP RX buffers & `AMPDU_RX` (`RX_BA_WIN=8`), raised `mp_audio` (`Prio 7`) and SDK `mosaico_paudio` (`Prio 8`), and fixed QR login rendering, playlist/track loading, and logged-in direct playback without re-prompting QR.
+  - Restored XiaoZhi voice music control (`放首音乐` / search / play) and verified 1:1 smooth playback with concurrent playlist switching on ESP32-S31 hardware (`I2S_GAPS=0`, `UNDERRUNS=0`).
+- **Web Radio (`城市电台`) silence fix, stream ownership & dead-station auto-skip (`main/hw/mp_radio_net.{h,c}`, `main/apps/music/radio/*`, `main/hw/mp_netease_net.c`)**:
+  - Eliminated the async `CMD_STOP_PLAY` race where NetEase's worker tore down Radio's shared `s_audio` PCM stream (freezing Radio on `正在缓冲` with zero audio) via explicit atomic stream ownership (`s_ncm_stream_owned` / `s_rad_stream_owned`) across both players.
+  - Fixed live Icecast/Shoutcast streaming (detached stack `user_data` after headers, mid-frame MPEG sync alignment via `mp_ncm_find_mp3_sync()`, anti-aliased `mp_ncm_resample_16k()` fast path, `1.0 s` live prebuffer, `Content-Type` validation, 3rd Radio Browser mirror `at1.api.radio-browser.info`, plain-HTTP-first promotion, and per-category curated fallback stations).
+  - Added automatic dead-station skip on initial connect failure (up to 2 hops within the active catalog, smoothly sliding the tuner dial & status bar while preserving Favorites and locking onto the current station once audio starts).
+- **Vibe Mode multi-Wi-Fi alignment & best-RSSI AP selection (`main/apps/system/app_settings.c`, `main/apps/system/mp_settings_shared.{h,c}`, `mosaico-idea-sdk` `v0.9.4`)**:
+  - Aligned the inline touch keyboard layout and magnified key-press popup with Vibe Mode, added multi-Wi-Fi saved-network priority management, removed duplicate saved-network rows for the active SSID, and inherited SDK `v0.9.4`'s `WIFI_ALL_CHANNEL_SCAN` + `WIFI_CONNECT_AP_BY_SIGNAL` policy so multi-AP networks never latch onto a weak distant AP.
+- **Prebuilt `.irisfw` release**: Silicon-verified `mosaico-pocket-v1.3.2.irisfw` (`6,290,844 B`, `minimum_recovery_version: 0.3.0`, SHA-256 `31ed3bf7e20c76192a1fcd46c8d89da1389e25920ab64d9f7f9d6345b8ce7fbd`) built against [`mosaico-idea-sdk` `v0.9.4`](https://github.com/esp-mosaico/mosaico-idea-sdk/releases/tag/v0.9.4).
+
 ## 1.3.1 — 2026-12-24
 
 - **Direct Vibe Mode Wi-Fi UX & zero SoftAP/QR jumps (`main/apps/system/app_settings.c`, `main/apps/system/mp_settings_shared.{h,c}`, `main/hw/mp_hw_bridge.h`, `main/hw/mp_subboards_{esp,sim}.c`, `main/shell/mp_shell.{h,c}`, `main/shell/mp_control_center.c`, `main/product_content_adapter.c`, `CMakeLists.txt`)**:
