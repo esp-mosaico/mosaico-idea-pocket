@@ -10,6 +10,7 @@
  *  - State E: Error -> diagnostic hint + console URL + Retry & Scan QR CTA
  */
 #include "mp_apps_decl.h"
+#include "mp_components.h"
 #include "mp_font.h"
 #include "mp_hw_bridge.h"
 #include "mp_icons.h"
@@ -73,7 +74,7 @@ static const quick_chip_t k_chips[4] = {
     {"开始番茄钟", "Focus 25m",     "开始25分钟番茄钟", MP_MCP_TOOL_FOCUS_CONTROL, MP_APP_FOCUS,  "start_pomodoro", 25},
     {"打开相机",   "Open Camera",   "打开相机",         MP_MCP_TOOL_OPEN_APP,      MP_APP_CAMERA, "camera",         0},
     {"帮我做决定", "Decide For Me", "帮我做个决定",     MP_MCP_TOOL_LUCKY_DRAW,    MP_APP_LUCKY,  "yesno",          1},
-    {"打开调音器", "Open Tuner",    "打开调音器",       MP_MCP_TOOL_OPEN_APP,      MP_APP_TUNER,  "tuner",          0},
+    {"放首音乐",   "Play Music",    "播放毛不易的消愁",  MP_MCP_TOOL_APP_ACTION,    MP_ID_NETEASE, "play",           0},
 };
 
 static xz_ui_state_t xz_resolve_state(const mp_sensors_t *s)
@@ -246,6 +247,7 @@ static const char *xz_tool_tip(int i, bool en)
         [MP_MCP_TOOL_APP_ACTION] = {"开始专注 25 分钟", "Focus for 25 min"},
         [MP_MCP_TOOL_QUERY_STOCK] = {"乐鑫股价多少？", "Espressif price?"},
         [MP_MCP_TOOL_CAMERA_VISION] = {"看看镜头前是什么", "What do you see?"},
+        [MP_MCP_TOOL_PLAY_MUSIC] = {"播放毛不易的消愁", "Play a song"},
     };
     _Static_assert(sizeof(tips) / sizeof(tips[0]) == MP_MCP_TOOL_COUNT, "Add the tool example");
     return tips[i][en ? 1 : 0];
@@ -553,8 +555,8 @@ static void xz_render_ready(mp_canvas_t *fb, const mp_sensors_t *s, uint32_t ani
         mp_font_draw_wrapped(fb, MP_FONT_SM, 34, 208, 412, 2, s_last_mcp_reply, MP_C_TEXT, 255);
     } else {
         mp_font_draw_wrapped(fb, MP_FONT_SM, 34, 208, 412, 2,
-                             en ? "Try saying: Start Pomodoro, Open Camera, Decide for me, or Open Tuner."
-                                : "试试说：开始番茄钟、打开相机、帮我做决定或打开调音器。",
+                             en ? "Try saying: Start Pomodoro, Open Camera, Decide for me, or Play Music."
+                                : "试试说：开始番茄钟、打开相机、帮我做决定或放首音乐。",
                              MP_C_TEXT_SEC, 255);
     }
     fb->clip = saved;

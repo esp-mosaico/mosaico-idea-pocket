@@ -34,6 +34,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #ifdef CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
@@ -53,8 +54,8 @@ static const char *TAG = "mp_market_net";
 extern char **environ;
 #endif
 
-#define MKT_CURVE_BUF_CAP    18432u
-#define MKT_ESP_TASK_STACK   6144u
+#define MKT_CURVE_BUF_CAP    32768u
+#define MKT_ESP_TASK_STACK   10240u
 #define MKT_ESP_TASK_PRIO    3
 #define MKT_ESP_TASK_CORE    0
 
@@ -1088,7 +1089,7 @@ static void esp_market_worker_task(void *arg)
 {
     (void)arg;
     mkt_run_worker();
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 #else
 static void *host_market_worker_thread(void *arg)
@@ -1170,9 +1171,10 @@ bool mp_market_net_request(uint32_t req_flags, uint8_t curve_sym_mask, bool wifi
     }
 
 #ifdef ESP_PLATFORM
-    BaseType_t rc = xTaskCreatePinnedToCore(esp_market_worker_task, "mp_mkt_net",
-                                            MKT_ESP_TASK_STACK, NULL,
-                                            MKT_ESP_TASK_PRIO, NULL, MKT_ESP_TASK_CORE);
+    BaseType_t rc = xTaskCreatePinnedToCoreWithCaps(esp_market_worker_task, "mp_mkt_net",
+                                                    MKT_ESP_TASK_STACK, NULL,
+                                                    MKT_ESP_TASK_PRIO, NULL, MKT_ESP_TASK_CORE,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (rc != pdPASS) {
         ESP_LOGW(TAG, "Failed to spawn market worker task");
         mkt_lock();
@@ -1252,6 +1254,7 @@ void mp_market_net_stop(void)
     s_pending_flags = 0u;
     s_pending_curve_mask = 0u;
     s_pending_daily_mask = 0u;
+    s_snap.busy = false;
     mkt_unlock();
 
 #ifndef ESP_PLATFORM

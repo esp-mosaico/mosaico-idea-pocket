@@ -649,7 +649,20 @@ void mp_ui_xiaozhi_bind_url(const char *status_msg, char *out, size_t cap)
         if (!p) p = strstr(status_msg, "http://");
         if (p) {
             size_t n = 0u;
-            while (p[n] && (unsigned char)p[n] > 0x20u && n + 1u < cap) ++n;
+            while (p[n] && n + 1u < cap) {
+                unsigned char c = (unsigned char)p[n];
+                if (c <= 0x20u || c >= 0x7fu ||
+                    c == '"' || c == '\'' || c == '<' || c == '>' ||
+                    c == '(' || c == ')' || c == '[' || c == ']' ||
+                    c == '{' || c == '}' || c == ',' || c == ';' || c == '`') {
+                    break;
+                }
+                ++n;
+            }
+            while (n > 0u && (p[n - 1u] == '.' || p[n - 1u] == ':' ||
+                              p[n - 1u] == '!' || p[n - 1u] == '?')) {
+                --n;
+            }
             if (n >= 10u) {
                 memcpy(out, p, n);
                 out[n] = '\0';

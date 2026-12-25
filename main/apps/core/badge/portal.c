@@ -49,7 +49,12 @@ static void copy_cstr(char *dst, size_t cap, const char *src)
 {
     if (!dst || cap == 0u) return;
     if (!src) { dst[0] = '\0'; return; }
-    snprintf(dst, cap, "%s", src);
+    size_t n = strnlen(src, cap - 1u);
+    if (n == cap - 1u && src[n] != '\0') {
+        while (n > 0u && ((unsigned char)src[n] & 0xc0u) == 0x80u) --n;
+    }
+    if (n) memcpy(dst, src, n);
+    dst[n] = '\0';
 }
 
 void badge_profile_defaults(badge_profile_t *p, bool en)

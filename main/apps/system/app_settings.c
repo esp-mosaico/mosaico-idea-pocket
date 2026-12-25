@@ -211,10 +211,65 @@ static const char *subboard_short(mp_subboard_kind_t k, bool en)
     }
 }
 
-#define VM_WIFI_AP_MAX 10
-#define VM_WIFI_LIST_TOP 134
-#define VM_WIFI_ROW_STEP 72
-#define VM_WIFI_ROW_H    64
+#define VM_WIFI_AP_MAX         16
+#define VM_WIFI_SAVED_ROW_H    60
+#define VM_WIFI_SAVED_ROW_STEP 68
+#define VM_WIFI_ROW_H          64
+#define VM_WIFI_ROW_STEP       72
+
+typedef struct {
+    int  saved_count;
+    bool show_saved_section;
+    int  saved_section_y;
+    int  saved_list_top;
+    int  nearby_section_y;
+    int  nearby_list_top;
+    int  rescan_y;
+    int  total_h;
+} vm_wifi_layout_t;
+
+typedef struct {
+    char             rem[MP_WIFI_REMEMBERED_MAX][33];
+    int              rem_n;
+    int              vis_idx[MP_WIFI_REMEMBERED_MAX];
+    int              vis_n;
+    bool             saved_in_range[MP_WIFI_REMEMBERED_MAX];
+    int8_t           saved_rssi[MP_WIFI_REMEMBERED_MAX];
+    int              cur_rank;
+    char             ap_ssids[VM_WIFI_AP_MAX][33];
+    int8_t           ap_rssis[VM_WIFI_AP_MAX];
+    bool             ap_sec[VM_WIFI_AP_MAX];
+    int              ap_n;
+    vm_wifi_layout_t ly;
+} vm_wifi_view_t;
+
+static int wifi_ascii_casecmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return (int)ca - (int)cb;
+    }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+static const char *wifi_signal_label(int8_t rssi, bool en)
+{
+    if (rssi >= -55) return en ? "Strong" : "信号强";
+    if (rssi >= -70) return en ? "Good"   : "信号良好";
+    return en ? "Weak" : "信号弱";
+}
+
+static int wifi_saved_rank(const char saved[][33], int saved_n, const char *ssid)
+{
+    if (!ssid || !ssid[0]) return -1;
+    for (int i = 0; i < saved_n; ++i) {
+        if (strcmp(saved[i], ssid) == 0) return i;
+    }
+    return -1;
+}
 
 static void wifi_secure_clear(void *buf, size_t len)
 {
@@ -243,6 +298,20 @@ static bool wifi_password_valid(const char *pwd)
         return true;
     }
     return false;
+}
+
+static uint32_t wifi_remembered_signature(void)
+{
+    char rem[MP_WIFI_REMEMBERED_MAX][33];
+    size_t n = mp_hw_wifi_remembered_copy(rem, MP_WIFI_REMEMBERED_MAX);
+    uint32_t h = 2166136261u ^ (uint32_t)n;
+    for (size_t i = 0u; i < n; ++i) {
+        for (size_t j = 0u; j < 32u && rem[i][j] != '\0'; ++j) {
+            h = (h ^ (uint8_t)rem[i][j]) * 16777619u;
+        }
+        h = (h ^ 0xffu) * 16777619u;
+    }
+    return h;
 }
 
 static void wifi_start_scan(mp_ctx_t *ctx, mp_settings_ui_t *ui)
@@ -278,70 +347,108 @@ static bool wifi_begin_connect(mp_ctx_t *ctx, mp_settings_ui_t *ui,
     return false;
 }
 
-static int wifi_nearby_aps(mp_ctx_t *ctx, char out_ssids[][33], int8_t out_rssis[],
-                           bool out_sec[], bool out_saved[], int cap)
+static void wifi_gather_view(mp_ctx_t *ctx, uint8_t sort_mode, vm_wifi_view_t *vw)
 {
-    if (!ctx || !ctx->wifi_scan_copy || cap <= 0) return 0;
-    char raw_ssids[12][33];
-    int8_t raw_rssis[12];
-    bool raw_sec[12];
-    size_t raw_cap = (size_t)(cap + 1);
-    if (raw_cap > 12u) raw_cap = 12u;
-    size_t raw_n = ctx->wifi_scan_copy(ctx, raw_ssids, raw_rssis, raw_sec, raw_cap);
-    const mp_sensors_t *s = ctx->sensors;
-    bool skip_cur = (s && s->wifi_online && s->wifi_ssid[0] != '\0');
-    int n = 0;
-    char tmp_ssids[12][33];
-    int8_t tmp_rssis[12];
-    bool tmp_sec[12];
-    bool tmp_saved[12];
-    for (size_t i = 0; i < raw_n && n < cap && n < 12; i++) {
-        if (skip_cur && strcmp(raw_ssids[i], s->wifi_ssid) == 0) continue;
-        memcpy(tmp_ssids[n], raw_ssids[i], 33u);
-        tmp_ssids[n][32] = '\0';
-        tmp_rssis[n] = raw_rssis[i];
-        tmp_sec[n] = raw_sec[i];
-        tmp_saved[n] = mp_hw_wifi_is_remembered(tmp_ssids[n]);
-        n++;
+    memset(vw, 0, sizeof(*vw));
+    vw->cur_rank = -1;
+    const mp_sensors_t *s = ctx ? ctx->sensors : NULL;
+    const bool online = (s && s->wifi_online && s->wifi_ssid[0] != '\0');
+    const bool skip_cur = (s && (s->wifi_online || s->wifi_state == 1) && s->wifi_ssid[0] != '\0');
+
+    vw->rem_n = (int)mp_hw_wifi_remembered_copy(vw->rem, MP_WIFI_REMEMBERED_MAX);
+    if (online) vw->cur_rank = wifi_saved_rank(vw->rem, vw->rem_n, s->wifi_ssid);
+    for (int i = 0; i < vw->rem_n && i < (int)MP_WIFI_REMEMBERED_MAX; ++i) {
+        if (online && strcmp(vw->rem[i], s->wifi_ssid) == 0) continue;
+        vw->vis_idx[vw->vis_n++] = i;
     }
-    /* Sort remembered Vibe networks first, then stronger RSSI first. */
-    for (int i = 1; i < n; ++i) {
+
+    /* Single scan-cache snapshot powers both Saved-row RSSI status and Nearby AP list. */
+    char raw_ssids[VM_WIFI_AP_MAX][33];
+    int8_t raw_rssis[VM_WIFI_AP_MAX];
+    bool raw_sec[VM_WIFI_AP_MAX];
+    size_t raw_n = (ctx && ctx->wifi_scan_copy)
+        ? ctx->wifi_scan_copy(ctx, raw_ssids, raw_rssis, raw_sec, VM_WIFI_AP_MAX)
+        : 0u;
+
+    for (size_t i = 0u; i < raw_n && i < VM_WIFI_AP_MAX; ++i) {
+        raw_ssids[i][32] = '\0';
+        int rk = wifi_saved_rank(vw->rem, vw->rem_n, raw_ssids[i]);
+        if (rk >= 0) {
+            vw->saved_in_range[rk] = true;
+            vw->saved_rssi[rk] = raw_rssis[i];
+            continue; /* Never duplicate saved networks in Nearby list */
+        }
+        if (skip_cur && strcmp(raw_ssids[i], s->wifi_ssid) == 0) continue;
+        int n = vw->ap_n++;
+        memcpy(vw->ap_ssids[n], raw_ssids[i], 33u);
+        vw->ap_rssis[n] = raw_rssis[i];
+        vw->ap_sec[n] = raw_sec[i];
+    }
+
+    /* Sort nearby unsaved APs: mode 0 = case-insensitive A-Z (Vibe default), mode 1 = RSSI desc. */
+    for (int i = 1; i < vw->ap_n; ++i) {
         char ks[33];
-        memcpy(ks, tmp_ssids[i], 33u);
-        int8_t kr = tmp_rssis[i];
-        bool ksec = tmp_sec[i];
-        bool ksav = tmp_saved[i];
+        memcpy(ks, vw->ap_ssids[i], 33u);
+        int8_t kr = vw->ap_rssis[i];
+        bool ksec = vw->ap_sec[i];
         int j = i - 1;
-        while (j >= 0 && ((ksav && !tmp_saved[j]) ||
-                          (ksav == tmp_saved[j] && kr > tmp_rssis[j]))) {
-            memcpy(tmp_ssids[j + 1], tmp_ssids[j], 33u);
-            tmp_rssis[j + 1] = tmp_rssis[j];
-            tmp_sec[j + 1] = tmp_sec[j];
-            tmp_saved[j + 1] = tmp_saved[j];
+        while (j >= 0) {
+            bool before = (sort_mode == 1u)
+                ? ((kr != vw->ap_rssis[j]) ? (kr > vw->ap_rssis[j])
+                                           : (wifi_ascii_casecmp(ks, vw->ap_ssids[j]) < 0))
+                : (wifi_ascii_casecmp(ks, vw->ap_ssids[j]) < 0);
+            if (!before) break;
+            memcpy(vw->ap_ssids[j + 1], vw->ap_ssids[j], 33u);
+            vw->ap_rssis[j + 1] = vw->ap_rssis[j];
+            vw->ap_sec[j + 1] = vw->ap_sec[j];
             --j;
         }
-        memcpy(tmp_ssids[j + 1], ks, 33u);
-        tmp_rssis[j + 1] = kr;
-        tmp_sec[j + 1] = ksec;
-        tmp_saved[j + 1] = ksav;
+        memcpy(vw->ap_ssids[j + 1], ks, 33u);
+        vw->ap_rssis[j + 1] = kr;
+        vw->ap_sec[j + 1] = ksec;
     }
-    for (int i = 0; i < n; ++i) {
-        if (out_ssids) memcpy(out_ssids[i], tmp_ssids[i], 33u);
-        if (out_rssis) out_rssis[i] = tmp_rssis[i];
-        if (out_sec)   out_sec[i] = tmp_sec[i];
-        if (out_saved) out_saved[i] = tmp_saved[i];
+
+    vm_wifi_layout_t *ly = &vw->ly;
+    ly->saved_count = vw->vis_n;
+    ly->show_saved_section = (vw->vis_n > 0);
+    if (ly->show_saved_section) {
+        ly->saved_section_y = 104;
+        ly->saved_list_top = 134;
+        ly->nearby_section_y = ly->saved_list_top + vw->vis_n * VM_WIFI_SAVED_ROW_STEP + 10;
+    } else {
+        ly->nearby_section_y = 104;
     }
-    return n;
+    ly->nearby_list_top = ly->nearby_section_y + 30;
+    ly->rescan_y = (vw->ap_n > 0) ? (ly->nearby_list_top + vw->ap_n * VM_WIFI_ROW_STEP + 8)
+                                  : (ly->nearby_list_top + 68);
+    ly->total_h = ly->rescan_y + 72;
 }
 
-static int wifi_ap_count_now(mp_ctx_t *ctx)
+static int wifi_content_height_now(mp_ctx_t *ctx)
 {
-    return wifi_nearby_aps(ctx, NULL, NULL, NULL, NULL, VM_WIFI_AP_MAX);
+    vm_wifi_view_t vw;
+    wifi_gather_view(ctx, 0u, &vw);
+    return vw.ly.total_h;
 }
 
-static int wifi_bottom_y(int ap_n)
+static void draw_vm_promote_btn(mp_canvas_t *fb, int x, int y, int w, int h)
 {
-    return (ap_n > 0) ? (VM_WIFI_LIST_TOP + ap_n * VM_WIFI_ROW_STEP + 8) : (VM_WIFI_LIST_TOP + 68);
+    mp_gfx_fill_round_rect(fb, x, y, w, h, 11, VM_C_TILE);
+    mp_gfx_stroke_round_rect(fb, x, y, w, h, 11, 1, VM_C_BORDER, 220);
+    float cx = (float)(x + w / 2);
+    float top = (float)(y + h / 2 - 9);
+    mp_gfx_line(fb, cx, top, cx - 8.0f, top + 9.0f, 2.2f, VM_C_TEXT, 255);
+    mp_gfx_line(fb, cx, top, cx + 8.0f, top + 9.0f, 2.2f, VM_C_TEXT, 255);
+    mp_gfx_line(fb, cx, top + 1.0f, cx, top + 18.0f, 2.2f, VM_C_TEXT, 255);
+}
+
+/* 0 = Cancel/outside, 1 = Confirm Forget, -1 = inside dialog body (no-op) */
+static int wifi_forget_modal_hit(int x, int y)
+{
+    if (y >= 286 && y < 346 && x >= 248 && x < 428) return 1;
+    if (y >= 286 && y < 346 && x >= 52 && x < 232) return 0;
+    if (x < 32 || x >= 448 || y < 118 || y >= 362) return 0;
+    return -1;
 }
 
 static int content_height_for_page(mp_ctx_t *ctx, uint8_t page)
@@ -352,10 +459,7 @@ static int content_height_for_page(mp_ctx_t *ctx, uint8_t page)
     case MP_SET_PAGE_HELP:     return 786;
     case MP_SET_PAGE_LICENSES: return 10 * 92 + 12;
     case MP_SET_PAGE_NOTIFICATIONS: return (mp_layout_count(ctx->store, true) + mp_layout_count(ctx->store, false)) * 96 + 12;
-    case MP_SET_PAGE_WIFI: {
-        int n = wifi_ap_count_now(ctx);
-        return wifi_bottom_y(n) + 72;
-    }
+    case MP_SET_PAGE_WIFI:     return wifi_content_height_now(ctx);
     case MP_SET_PAGE_WIFI_PWD: return VM_VIEW_H;
     case MP_SET_PAGE_XIAOZHI:  return 364;
     case MP_SET_PAGE_DISPLAY:  return 1172;
@@ -694,8 +798,15 @@ bool mp_settings_back(mp_ctx_t *ctx, mp_settings_ui_t *ui)
             return true;
         }
     }
+    if (ui->wifi_forget_prompt) {
+        ui->wifi_forget_prompt = false;
+        ui->wifi_forget_ssid[0] = '\0';
+        if (ctx) mp_shell_feedback(ctx);
+        return true;
+    }
     if (ui->page == MP_SET_PAGE_WIFI_PWD) {
         wifi_secure_clear(ui->draft, sizeof(ui->draft));
+        mp_vibe_kbd_clear_press(ui);
         ui->keyboard = 0;
         ui->reveal = false;
         ui->page = MP_SET_PAGE_WIFI;
@@ -788,6 +899,7 @@ void mp_settings_tick(mp_ctx_t *ctx, mp_settings_ui_t *ui, uint32_t dt_ms)
 {
     if (!ctx || !ui) return;
     mp_shared_tick(ctx, ui);
+    mp_vibe_kbd_tick(ctx, ui, dt_ms);
     if (!ui->pointer_down && ui->motion.speed &&
         mp_ui_scroll_coast(&ui->motion, &ui->scroll_y, max_scroll_for_page(ctx, ui->page), ctx->now_ms) &&
         ctx->owner) ctx->owner->dirty = true;
@@ -800,6 +912,17 @@ void mp_settings_tick(mp_ctx_t *ctx, mp_settings_ui_t *ui, uint32_t dt_ms)
             ui->wifi_scan_ms = 0u;
             ui->wifi_scan_gen = cur_gen;
             if (ui->page == MP_SET_PAGE_WIFI && ctx->owner) ctx->owner->dirty = true;
+        }
+    }
+    if (ui->page == MP_SET_PAGE_WIFI) {
+        uint32_t rsig = wifi_remembered_signature();
+        if (rsig != ui->wifi_rem_sig) {
+            ui->wifi_rem_sig = rsig;
+            if (!ui->pointer_down) {
+                int mx = max_scroll_for_page(ctx, ui->page);
+                if (ui->scroll_y > mx) ui->scroll_y = (int16_t)mx;
+            }
+            if (ctx->owner) ctx->owner->dirty = true;
         }
     }
     if (ui->wifi_joining) {
@@ -1048,8 +1171,15 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
         }
         gap = sy + count * 96;
     } else if (ui->page == MP_SET_PAGE_WIFI) {
-        /* Current Wi-Fi status card (Vibe Mode 1:1 — zero jump to external setup) */
+        vm_wifi_view_t vw;
+        wifi_gather_view(ctx, ui->wifi_sort_mode, &vw);
+        const vm_wifi_layout_t *ly = &vw.ly;
+
+        /* Current Wi-Fi status card (inline red Trash, plus inline ↑ if connected isn't #1;
+         * hidden while actively joining a new network so controls always match shown_ssid) */
         const bool connecting = ui->wifi_joining || (!s->wifi_online && s->wifi_state == 1);
+        const bool show_forget_btn = !ui->wifi_joining && s->wifi_online && s->wifi_ssid[0] != '\0';
+        const bool show_cur_promote = show_forget_btn && vw.cur_rank > 0;
         const char *shown_ssid = ui->wifi_joining
             ? ui->wifi_target_ssid
             : (((s->wifi_online || connecting) && s->wifi_ssid[0])
@@ -1062,7 +1192,8 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
             mp_gfx_fill_round_rect(fb, 30, cy + 16, 52, 52, 12,
                                    (s->wifi_online || connecting) ? VM_C_ACCENT_LOW : VM_C_TILE);
             mp_vibe_icon(fb, (s->wifi_online || connecting) ? MP_VI_WIFI : MP_VI_OFFLINE, 56, cy + 42);
-            mp_font_draw_ellipsized(fb, MP_FONT_BODY, 100, cy + 15, 348, MP_ALIGN_LEFT,
+            int txt_w = show_cur_promote ? 240 : (show_forget_btn ? 294 : 348);
+            mp_font_draw_ellipsized(fb, MP_FONT_BODY, 100, cy + 15, txt_w, MP_ALIGN_LEFT,
                                     shown_ssid, VM_C_TEXT);
             char stxt[64];
             uint16_t scol = VM_C_SUB;
@@ -1082,24 +1213,80 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
                 scol = VM_C_DANGER_TEXT;
             } else {
                 snprintf(stxt, sizeof(stxt), "%s",
-                         en ? "Select a network below" : "请选择下方网络");
+                         en ? "Choose a network below" : "请选择下方网络");
             }
-            mp_font_draw_ellipsized(fb, MP_FONT_SM, 100, cy + 48, 348, MP_ALIGN_LEFT, stxt, scol);
+            mp_font_draw_ellipsized(fb, MP_FONT_SM, 100, cy + 48, txt_w, MP_ALIGN_LEFT, stxt, scol);
+            if (show_cur_promote) draw_vm_promote_btn(fb, 348, cy + 20, 44, 44);
+            if (show_forget_btn) {
+                mp_gfx_fill_round_rect(fb, 404, cy + 20, 44, 44, 11, VM_C_DANGER_BG);
+                mp_gfx_stroke_round_rect(fb, 404, cy + 20, 44, 44, 11, 1, VM_C_DANGER_BD, 255);
+                mp_vibe_icon(fb, MP_VI_TRASH, 426, cy + 42);
+            }
         }
 
-        /* Nearby AP scan list directly on Screen 1 (remembered Vibe networks first) */
-        char ssids[VM_WIFI_AP_MAX][33];
-        int8_t rssis[VM_WIFI_AP_MAX];
-        bool sec[VM_WIFI_AP_MAX];
-        bool saved[VM_WIFI_AP_MAX];
-        int ap_n = wifi_nearby_aps(ctx, ssids, rssis, sec, saved, VM_WIFI_AP_MAX);
-        char cnt_lbl[32];
-        if (ui->wifi_scanning) snprintf(cnt_lbl, sizeof(cnt_lbl), "%s", en ? "Scanning..." : "正在扫描...");
-        else snprintf(cnt_lbl, sizeof(cnt_lbl), en ? "%d found" : "找到 %d 个网络", ap_n);
-        draw_vm_section(fb, sy + 104, en ? "Nearby Networks" : "附近网络", cnt_lbl);
+        /* Multi-Wi-Fi Saved Networks section (excludes currently connected SSID to avoid duplication) */
+        if (ly->show_saved_section) {
+            char rcnt[24];
+            snprintf(rcnt, sizeof(rcnt), "%u/%u", (unsigned)vw.rem_n, (unsigned)MP_WIFI_REMEMBERED_MAX);
+            draw_vm_section(fb, sy + ly->saved_section_y,
+                            s->wifi_online ? (en ? "Other Saved" : "其他已保存网络")
+                                           : (en ? "Saved Networks" : "已保存网络"),
+                            rcnt);
+            for (int r = 0; r < vw.vis_n && r < (int)MP_WIFI_REMEMBERED_MAX; ++r) {
+                int i = vw.vis_idx[r];
+                int ry = sy + ly->saved_list_top + r * VM_WIFI_SAVED_ROW_STEP;
+                if (ry + VM_WIFI_SAVED_ROW_H < VM_VIEW_TOP || ry > VM_VIEW_BOTTOM) continue;
+                mp_gfx_fill_round_rect(fb, 16, ry, 448, VM_WIFI_SAVED_ROW_H, 16, VM_C_CARD);
+                mp_gfx_stroke_round_rect(fb, 16, ry, 448, VM_WIFI_SAVED_ROW_H, 16, 1,
+                                         i == 0 ? VM_C_ACCENT : VM_C_BORDER, i == 0 ? 120 : 180);
+                mp_gfx_fill_round_rect(fb, 28, ry + 15, 34, 30, 8, i == 0 ? VM_C_ACCENT_LOW : VM_C_TILE);
+                char rk_s[16];
+                snprintf(rk_s, sizeof(rk_s), "#%u", (unsigned)(i + 1));
+                mp_font_draw_aligned(fb, MP_FONT_SM, 28, ry + 20, 34, MP_ALIGN_CENTER,
+                                     rk_s, i == 0 ? VM_C_ACCENT : VM_C_SUB, 255);
+                int name_w = (i > 0) ? 268 : 322;
+                mp_font_draw_ellipsized(fb, MP_FONT_BODY, 72, ry + 5, name_w, MP_ALIGN_LEFT,
+                                        vw.rem[i], VM_C_TEXT);
+                char sub[56];
+                uint16_t sub_c = VM_C_SUB;
+                if (vw.saved_in_range[i]) {
+                    snprintf(sub, sizeof(sub), en ? "In range · %d dBm · Tap to join" : "在附近 · %d dBm · 点按切换",
+                             (int)vw.saved_rssi[i]);
+                    sub_c = VM_C_ACCENT;
+                } else {
+                    snprintf(sub, sizeof(sub), "%s",
+                             i == 0 ? (en ? "Priority #1 · Not in range" : "最高优先 · 未在附近")
+                                    : (en ? "Saved · Not in range" : "已保存 · 未在附近"));
+                }
+                mp_font_draw_ellipsized(fb, MP_FONT_SM, 72, ry + 34, name_w, MP_ALIGN_LEFT, sub, sub_c);
+                if (i > 0) draw_vm_promote_btn(fb, 348, ry + 8, 46, 44);
+                mp_gfx_fill_round_rect(fb, 404, ry + 8, 46, 44, 11, VM_C_DANGER_BG);
+                mp_gfx_stroke_round_rect(fb, 404, ry + 8, 46, 44, 11, 1, VM_C_DANGER_BD, 255);
+                mp_vibe_icon(fb, MP_VI_TRASH, 427, ry + 30);
+            }
+        }
 
-        int y_cur = sy + VM_WIFI_LIST_TOP;
-        if (ap_n == 0) {
+        /* Nearby unsaved APs header + 1-tap Sort pill (A-Z vs Signal RSSI) */
+        int nsy = sy + ly->nearby_section_y;
+        if (nsy + 28 >= VM_VIEW_TOP && nsy <= VM_VIEW_BOTTOM) {
+            char nhdr[40];
+            if (ui->wifi_scanning) {
+                snprintf(nhdr, sizeof(nhdr), "%s", en ? "Scanning..." : "正在扫描...");
+            } else {
+                snprintf(nhdr, sizeof(nhdr), en ? "Nearby (%d)" : "附近网络 (%d)", vw.ap_n);
+            }
+            mp_font_draw(fb, MP_FONT_SM, 24, nsy, nhdr, VM_C_SUB, 255);
+            mp_gfx_fill_round_rect(fb, 316, nsy - 4, 148, 28, 14, VM_C_TILE);
+            mp_gfx_stroke_round_rect(fb, 316, nsy - 4, 148, 28, 14, 1, VM_C_BORDER, 255);
+            const char *slbl = ui->wifi_sort_mode == 1u
+                ? (en ? "Sort: Signal" : "排序: 信号")
+                : (en ? "Sort: A-Z" : "排序: A-Z");
+            mp_font_draw_aligned(fb, MP_FONT_SM, 316, nsy, 148, MP_ALIGN_CENTER,
+                                 slbl, VM_C_ACCENT, 255);
+        }
+
+        int y_cur = sy + ly->nearby_list_top;
+        if (vw.ap_n == 0) {
             if (y_cur + 56 >= VM_VIEW_TOP && y_cur <= VM_VIEW_BOTTOM) {
                 mp_gfx_fill_round_rect(fb, 16, y_cur, 448, 56, 16, VM_C_CARD);
                 mp_font_draw_aligned(fb, MP_FONT_SM, 16, y_cur + 18, 448, MP_ALIGN_CENTER,
@@ -1108,59 +1295,38 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
                                          : (en ? "No networks found · Tap Rescan" : "未找到网络 · 点击重新扫描"),
                                      VM_C_SUB, 255);
             }
-            y_cur += 68;
         } else {
-            for (int i = 0; i < ap_n; i++) {
+            for (int i = 0; i < vw.ap_n; i++) {
                 if (y_cur + VM_WIFI_ROW_H >= VM_VIEW_TOP && y_cur <= VM_VIEW_BOTTOM) {
                     mp_gfx_fill_round_rect(fb, 16, y_cur, 448, VM_WIFI_ROW_H, 16, VM_C_CARD);
-                    mp_vibe_icon(fb, rssis[i] < -75 ? MP_VI_AP_LOW : rssis[i] < -60 ? MP_VI_AP_MED : MP_VI_AP_HIGH,
+                    mp_vibe_icon(fb, vw.ap_rssis[i] < -70 ? MP_VI_AP_LOW : vw.ap_rssis[i] < -55 ? MP_VI_AP_MED : MP_VI_AP_HIGH,
                                  46, y_cur + 32);
                     mp_font_draw_ellipsized(fb, MP_FONT_BODY, 74, y_cur + 7, 314, MP_ALIGN_LEFT,
-                                            ssids[i], VM_C_TEXT);
-                    char rtxt[48];
-                    if (saved[i]) {
-                        snprintf(rtxt, sizeof(rtxt), en ? "Saved · %d dBm" : "已保存 · %d dBm", (int)rssis[i]);
-                    } else if (!sec[i]) {
-                        snprintf(rtxt, sizeof(rtxt), en ? "Open · %d dBm" : "开放 · %d dBm", (int)rssis[i]);
-                    } else {
-                        snprintf(rtxt, sizeof(rtxt), en ? "Secured · %d dBm" : "已加密 · %d dBm", (int)rssis[i]);
-                    }
-                    mp_font_draw(fb, MP_FONT_SM, 74, y_cur + 38, rtxt,
-                                 saved[i] ? VM_C_ACCENT : VM_C_SUB, 255);
-                    if (sec[i]) mp_vibe_icon(fb, MP_VI_LOCK, 403, y_cur + 32);
+                                            vw.ap_ssids[i], VM_C_TEXT);
+                    const char *sig_s = wifi_signal_label(vw.ap_rssis[i], en);
+                    const char *sec_s = vw.ap_sec[i] ? (en ? "Secured" : "已加密") : (en ? "Open" : "开放");
+                    char rtxt[64];
+                    snprintf(rtxt, sizeof(rtxt), "%s · %s · %d dBm", sec_s, sig_s, (int)vw.ap_rssis[i]);
+                    mp_font_draw_ellipsized(fb, MP_FONT_SM, 74, y_cur + 38, 314, MP_ALIGN_LEFT, rtxt, VM_C_SUB);
+                    if (vw.ap_sec[i]) mp_vibe_icon(fb, MP_VI_LOCK, 403, y_cur + 32);
                     mp_vibe_icon(fb, MP_VI_NEXT, 434, y_cur + 32);
                 }
                 y_cur += VM_WIFI_ROW_STEP;
             }
-            y_cur += 8;
         }
 
-        const bool has_saved_net = s->wifi_online || s->wifi_ssid[0] != '\0';
-        if (has_saved_net) {
-            if (y_cur + 56 >= VM_VIEW_TOP && y_cur <= VM_VIEW_BOTTOM) {
-                mp_gfx_fill_round_rect(fb, 16, y_cur, 218, 56, 16, VM_C_TILE);
-                mp_gfx_stroke_round_rect(fb, 16, y_cur, 218, 56, 16, 1, VM_C_BORDER, 255);
-                mp_font_draw_aligned(fb, MP_FONT_BODY, 16, y_cur + 14, 218, MP_ALIGN_CENTER,
-                                     en ? "Rescan" : "重新扫描", VM_C_TEXT, 255);
-
-                mp_gfx_fill_round_rect(fb, 246, y_cur, 218, 56, 16, VM_C_DANGER_BG);
-                mp_gfx_stroke_round_rect(fb, 246, y_cur, 218, 56, 16, 1, VM_C_DANGER_BD, 255);
-                mp_font_draw_aligned(fb, MP_FONT_BODY, 246, y_cur + 14, 218, MP_ALIGN_CENTER,
-                                     en ? "Forget" : "忘记网络", VM_C_DANGER_TEXT, 255);
-            }
-        } else {
-            draw_vm_btn(fb, y_cur, 56, en ? "Rescan" : "重新扫描", false);
-        }
+        draw_vm_btn(fb, sy + ly->rescan_y, 56, en ? "Rescan" : "重新扫描", false);
 
     } else if (ui->page == MP_SET_PAGE_WIFI_PWD) {
         size_t plen = strlen(ui->draft);
         bool valid = wifi_password_valid(ui->draft);
         char len_lbl[24];
         snprintf(len_lbl, sizeof(len_lbl), "%u/63", (unsigned)plen);
-        mp_vibe_kbd_render(fb, ui, en,
+        mp_vibe_kbd_render(fb, ui,
+                           en ? "Enter password" : "输入密码",
                            en ? "Password: 8-63 chars" : "密码: 8-63 位字符",
                            len_lbl, valid ? VM_C_OK : VM_C_SUB,
-                           en ? "Join" : "连接", valid,
+                           "GO", valid,
                            true, false);
 
     } else if (ui->page == MP_SET_PAGE_XIAOZHI) {
@@ -1870,6 +2036,44 @@ void mp_settings_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *
         mp_font_draw_aligned(fb, MP_FONT_BODY, 44, 368 + (58 - body_lh) / 2, 392, MP_ALIGN_CENTER,
                              en ? "Cancel" : "取消", VM_C_TEXT, 255);
     }
+
+    /* Vibe Mode Forget Wi-Fi Confirmation Dialog */
+    if (ui->page == MP_SET_PAGE_WIFI && ui->wifi_forget_prompt) {
+        mp_gfx_fill_rect_a(fb, 0, 0, MP_LCD_W, MP_LCD_H, MP_C_BG, 210);
+        mp_gfx_fill_round_rect(fb, 32, 118, 416, 244, 24, VM_C_CARD);
+        mp_gfx_stroke_round_rect(fb, 32, 118, 416, 244, 24, 1, VM_C_BORDER, 255);
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 52, 138, 376, MP_ALIGN_CENTER,
+                             en ? "Forget this network?" : "忽略此 Wi-Fi 网络", VM_C_TEXT, 255);
+        mp_font_draw_ellipsized(fb, MP_FONT_BODY, 52, 174, 376, MP_ALIGN_CENTER,
+                                ui->wifi_forget_ssid, VM_C_ACCENT);
+        bool is_active = s->wifi_online && s->wifi_ssid[0] &&
+                         strcmp(s->wifi_ssid, ui->wifi_forget_ssid) == 0;
+        char rem[MP_WIFI_REMEMBERED_MAX][33];
+        int rem_n = (int)mp_hw_wifi_remembered_copy(rem, MP_WIFI_REMEMBERED_MAX);
+        const char *note1;
+        const char *note2;
+        if (is_active && rem_n > 1) {
+            note1 = en ? "Disconnects and clears this password" : "将断开连接并清除此网络密码";
+            note2 = en ? "Other saved networks stay saved" : "其余已保存网络将自动保留";
+        } else if (is_active) {
+            note1 = en ? "Disconnects and clears saved password" : "将断开连接并清除已保存密码";
+            note2 = en ? "Re-enter password next time" : "下次连接需重新输入";
+        } else {
+            note1 = en ? "Removes password from saved list" : "将从已保存列表清除此网络密码";
+            note2 = en ? "Current Wi-Fi stays connected" : "不影响当前无线连接";
+        }
+        mp_font_draw_aligned(fb, MP_FONT_SM, 48, 214, 384, MP_ALIGN_CENTER, note1, VM_C_SUB, 255);
+        mp_font_draw_aligned(fb, MP_FONT_SM, 48, 240, 384, MP_ALIGN_CENTER, note2, VM_C_SUB, 255);
+        int blh = mp_font_line_height(MP_FONT_BODY);
+        mp_gfx_fill_round_rect(fb, 52, 286, 180, 56, 16, VM_C_TILE);
+        mp_gfx_stroke_round_rect(fb, 52, 286, 180, 56, 16, 1, VM_C_BORDER, 255);
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 52, 286 + (56 - blh) / 2, 180, MP_ALIGN_CENTER,
+                             en ? "Cancel" : "取消", VM_C_TEXT, 255);
+        mp_gfx_fill_round_rect(fb, 248, 286, 180, 56, 16, VM_C_DANGER_BG);
+        mp_gfx_stroke_round_rect(fb, 248, 286, 180, 56, 16, 1, VM_C_DANGER_BD, 255);
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 248, 286 + (56 - blh) / 2, 180, MP_ALIGN_CENTER,
+                             en ? "Forget" : "忽略", VM_C_DANGER_TEXT, 255);
+    }
 }
 
 /* --- Pointer & Tap Routing --- */
@@ -1895,6 +2099,29 @@ static void apply_level(mp_ctx_t *ctx, bool brightness, int x)
     mp_shell_feedback(ctx);
 }
 
+static void wifi_pwd_handle_action(mp_ctx_t *ctx, mp_settings_ui_t *ui, int action)
+{
+    bool en = ctx->store && ctx->store->lang_en != 0u;
+    if (action == -1) {
+        if (ctx->toast) ctx->toast(ctx, en ? "Password: 8-63 chars" : "密码至少 8 位");
+        return;
+    }
+    if (action == 1) {
+        char ssid_copy[33];
+        snprintf(ssid_copy, sizeof(ssid_copy), "%s", ui->wifi_target_ssid);
+        bool started = wifi_begin_connect(ctx, ui, ssid_copy, ui->draft);
+        wifi_secure_clear(ui->draft, sizeof(ui->draft));
+        mp_vibe_kbd_clear_press(ui);
+        ui->keyboard = 0;
+        ui->reveal = false;
+        if (started) {
+            ui->scroll_y = 0;
+            ui->motion = (mp_scroll_t){0};
+            ui->page = MP_SET_PAGE_WIFI;
+        }
+    }
+}
+
 static void handle_settings_tap(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int y,
                                 bool *out_close, bool *out_open_cc)
 {
@@ -1916,6 +2143,44 @@ static void handle_settings_tap(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int 
         } else if ((hit == 3 && start_hit == 3) ||
                    (!reset_prompt_inside(x, y) && !reset_prompt_inside(ui->start_x, ui->start_y))) {
             (void)mp_settings_back(ctx, ui);
+        }
+        return;
+    }
+
+    /* Vibe Mode Forget Wi-Fi confirmation modal owns all touches while open. */
+    if (ui->page == MP_SET_PAGE_WIFI && ui->wifi_forget_prompt) {
+        int hit = wifi_forget_modal_hit(x, y);
+        int start_hit = wifi_forget_modal_hit(ui->start_x, ui->start_y);
+        if (hit == 1 && start_hit == 1) {
+            char target[33];
+            snprintf(target, sizeof(target), "%s", ui->wifi_forget_ssid);
+            bool is_active = ctx->sensors && ctx->sensors->wifi_online &&
+                             ctx->sensors->wifi_ssid[0] &&
+                             strcmp(ctx->sensors->wifi_ssid, target) == 0;
+            ui->wifi_forget_prompt = false;
+            ui->wifi_forget_ssid[0] = '\0';
+            mp_shell_feedback(ctx);
+            if (is_active) {
+                ui->wifi_joining = false;
+                ui->wifi_failed = false;
+                ui->wifi_target_ssid[0] = '\0';
+            }
+            if (mp_hw_wifi_forget_ssid(target)) {
+                int mx = max_scroll_for_page(ctx, ui->page);
+                if (ui->scroll_y > mx) ui->scroll_y = (int16_t)mx;
+                if (ctx->toast) {
+                    char msg[64];
+                    snprintf(msg, sizeof(msg), en ? "Forgot %.40s" : "已忽略 %.40s", target);
+                    ctx->toast(ctx, msg);
+                }
+                if (is_active) wifi_start_scan(ctx, ui);
+            } else if (ctx->toast) {
+                ctx->toast(ctx, en ? "Forget failed" : "操作失败，请重试");
+            }
+        } else if (hit == 0 && start_hit == 0) {
+            ui->wifi_forget_prompt = false;
+            ui->wifi_forget_ssid[0] = '\0';
+            mp_shell_feedback(ctx);
         }
         return;
     }
@@ -2050,17 +2315,77 @@ static void handle_settings_tap(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int 
             break;
         }
     } else if (ui->page == MP_SET_PAGE_WIFI) {
-        char ssids[VM_WIFI_AP_MAX][33];
-        int8_t rssis[VM_WIFI_AP_MAX];
-        bool sec[VM_WIFI_AP_MAX];
-        bool saved[VM_WIFI_AP_MAX];
-        int ap_n = wifi_nearby_aps(ctx, ssids, rssis, sec, saved, VM_WIFI_AP_MAX);
-        int y_btn = wifi_bottom_y(ap_n);
+        const mp_sensors_t *s = ctx->sensors;
+        vm_wifi_view_t vw;
+        wifi_gather_view(ctx, ui->wifi_sort_mode, &vw);
+        const vm_wifi_layout_t *ly = &vw.ly;
 
-        /* Direct Vibe Mode AP tap: open/remembered joins immediately; secured opens inline password keyboard. */
-        if (ap_n > 0 && x >= 16 && x < 464 &&
-            cy >= VM_WIFI_LIST_TOP && cy < VM_WIFI_LIST_TOP + ap_n * VM_WIFI_ROW_STEP) {
-            int rel = cy - VM_WIFI_LIST_TOP;
+        /* 1. Inline buttons on connected top status card: Trash (forget) + ↑ (promote if rank > 0) */
+        if (!ui->wifi_joining && s && s->wifi_online && s->wifi_ssid[0] != '\0' && cy >= 16 && cy < 80) {
+            if (x >= 396 && x < 460) {
+                snprintf(ui->wifi_forget_ssid, sizeof(ui->wifi_forget_ssid), "%s", s->wifi_ssid);
+                ui->wifi_forget_prompt = true;
+                mp_shell_feedback(ctx);
+                return;
+            }
+            if (vw.cur_rank > 0 && x >= 342 && x < 396) {
+                mp_shell_feedback(ctx);
+                if (mp_hw_wifi_promote_ssid(s->wifi_ssid) && ctx->toast) {
+                    char msg[64];
+                    snprintf(msg, sizeof(msg), en ? "Priority #1: %.36s" : "已设为首选 %.36s", s->wifi_ssid);
+                    ctx->toast(ctx, msg);
+                }
+                return;
+            }
+        }
+
+        /* 2. Multi-Wi-Fi Saved Networks rows (non-connected saved networks only):
+         * tap body to join, ↑ to promote #1, Trash to forget */
+        if (ly->show_saved_section && vw.vis_n > 0 && x >= 16 && x < 464 &&
+            cy >= ly->saved_list_top && cy < ly->saved_list_top + vw.vis_n * VM_WIFI_SAVED_ROW_STEP) {
+            int rel = cy - ly->saved_list_top;
+            if (rel % VM_WIFI_SAVED_ROW_STEP < VM_WIFI_SAVED_ROW_H) {
+                int row = rel / VM_WIFI_SAVED_ROW_STEP;
+                int idx = vw.vis_idx[row];
+                mp_shell_feedback(ctx);
+                if (x >= 400 && x < 458) {
+                    snprintf(ui->wifi_forget_ssid, sizeof(ui->wifi_forget_ssid), "%s", vw.rem[idx]);
+                    ui->wifi_forget_prompt = true;
+                    return;
+                }
+                if (idx > 0 && x >= 342 && x < 398) {
+                    if (mp_hw_wifi_promote_ssid(vw.rem[idx]) && ctx->toast) {
+                        char msg[64];
+                        snprintf(msg, sizeof(msg), en ? "Priority #1: %.36s" : "已设为首选 %.36s", vw.rem[idx]);
+                        ctx->toast(ctx, msg);
+                    }
+                    return;
+                }
+                if (ui->wifi_joining) {
+                    if (ctx->toast) ctx->toast(ctx, en ? "Connecting, please wait" : "正在连接，请稍候");
+                } else {
+                    (void)wifi_begin_connect(ctx, ui, vw.rem[idx], "");
+                }
+                return;
+            }
+        }
+
+        /* 3. Nearby Networks 1-tap Sort pill (A-Z <-> Signal) */
+        if (x >= 304 && x < 468 && cy >= ly->nearby_section_y - 10 && cy < ly->nearby_section_y + 28) {
+            ui->wifi_sort_mode ^= 1u;
+            mp_shell_feedback(ctx);
+            if (ctx->toast) {
+                ctx->toast(ctx, ui->wifi_sort_mode == 1u
+                    ? (en ? "Sorted by signal strength" : "已按信号强度排序")
+                    : (en ? "Sorted: A-Z" : "已按名称排序 (A-Z)"));
+            }
+            return;
+        }
+
+        /* 4. Direct Vibe Mode AP tap: open AP joins immediately; secured opens inline password keyboard. */
+        if (vw.ap_n > 0 && x >= 16 && x < 464 &&
+            cy >= ly->nearby_list_top && cy < ly->nearby_list_top + vw.ap_n * VM_WIFI_ROW_STEP) {
+            int rel = cy - ly->nearby_list_top;
             if (rel % VM_WIFI_ROW_STEP < VM_WIFI_ROW_H) {
                 int idx = rel / VM_WIFI_ROW_STEP;
                 mp_shell_feedback(ctx);
@@ -2068,13 +2393,12 @@ static void handle_settings_tap(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int 
                     if (ctx->toast) ctx->toast(ctx, en ? "Connecting, please wait" : "正在连接，请稍候");
                     return;
                 }
-                const bool retry_pwd = ui->wifi_failed &&
-                                       strcmp(ui->wifi_target_ssid, ssids[idx]) == 0;
-                if (!sec[idx] || (saved[idx] && !retry_pwd)) {
-                    (void)wifi_begin_connect(ctx, ui, ssids[idx], "");
+                if (!vw.ap_sec[idx]) {
+                    (void)wifi_begin_connect(ctx, ui, vw.ap_ssids[idx], "");
                 } else {
-                    snprintf(ui->wifi_target_ssid, sizeof(ui->wifi_target_ssid), "%s", ssids[idx]);
+                    snprintf(ui->wifi_target_ssid, sizeof(ui->wifi_target_ssid), "%s", vw.ap_ssids[idx]);
                     wifi_secure_clear(ui->draft, sizeof(ui->draft));
+                    mp_vibe_kbd_clear_press(ui);
                     ui->keyboard = 0;
                     ui->reveal = false;
                     ui->scroll_y = 0;
@@ -2084,49 +2408,18 @@ static void handle_settings_tap(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int 
                 return;
             }
         }
-        if (cy >= y_btn && cy < y_btn + 60) {
-            const mp_sensors_t *s = ctx->sensors;
-            const bool has_saved_net = s && (s->wifi_online || s->wifi_ssid[0] != '\0');
-            if (has_saved_net && x >= 246 && x < 464) {
-                mp_shell_feedback(ctx);
-                ui->wifi_joining = false;
-                ui->wifi_failed = false;
-                ui->wifi_target_ssid[0] = '\0';
-                if (mp_hw_wifi_forget()) {
-                    if (ctx->toast) ctx->toast(ctx, en ? "Network forgotten" : "已忘记网络");
-                    wifi_start_scan(ctx, ui);
-                } else if (ctx->toast) {
-                    ctx->toast(ctx, en ? "Forget failed" : "操作失败，请重试");
-                }
-                return;
-            }
-            if (!has_saved_net || (x >= 16 && x < 234)) {
-                wifi_start_scan(ctx, ui);
-                mp_shell_feedback(ctx);
-                if (ctx->toast) ctx->toast(ctx, en ? "Scanning Wi-Fi..." : "正在扫描附近 Wi-Fi");
-                return;
-            }
+
+        /* 5. Bottom Rescan button */
+        if (cy >= ly->rescan_y && cy < ly->rescan_y + 60 && x >= 16 && x < 464) {
+            wifi_start_scan(ctx, ui);
+            mp_shell_feedback(ctx);
+            if (ctx->toast) ctx->toast(ctx, en ? "Scanning Wi-Fi..." : "正在扫描附近 Wi-Fi");
+            return;
         }
     } else if (ui->page == MP_SET_PAGE_WIFI_PWD) {
         bool valid = wifi_password_valid(ui->draft);
         int action = mp_vibe_kbd_tap(ctx, ui, x, y, 64u, true, false, valid);
-        if (action == -1) {
-            if (ctx->toast) ctx->toast(ctx, en ? "Password: 8-63 chars" : "密码至少 8 位");
-            return;
-        }
-        if (action == 1) {
-            char ssid_copy[33];
-            snprintf(ssid_copy, sizeof(ssid_copy), "%s", ui->wifi_target_ssid);
-            bool started = wifi_begin_connect(ctx, ui, ssid_copy, ui->draft);
-            wifi_secure_clear(ui->draft, sizeof(ui->draft));
-            ui->keyboard = 0;
-            ui->reveal = false;
-            if (started) {
-                ui->scroll_y = 0;
-                ui->motion = (mp_scroll_t){0};
-                ui->page = MP_SET_PAGE_WIFI;
-            }
-        }
+        wifi_pwd_handle_action(ctx, ui, action);
         return;
     } else if (ui->page == MP_SET_PAGE_XIAOZHI) {
         set_xz_state_t xz_st = settings_xz_state(ctx->sensors);
@@ -2394,6 +2687,24 @@ void mp_settings_pointer(mp_ctx_t *ctx, mp_settings_ui_t *ui, bool down, bool mo
                          int x, int y, int step_dy, bool *out_close, bool *out_open_cc)
 {
     if (!ctx || !ui || ui->reset_armed) return;
+    if (ui->page == MP_SET_PAGE_WIFI_PWD) {
+        bool valid = wifi_password_valid(ui->draft);
+        int act = 0;
+        if (mp_vibe_kbd_pointer(ctx, ui, down, moved, x, y, 64u, true, false, valid, &act)) {
+            if (!down) {
+                ui->pointer_down = false;
+                wifi_pwd_handle_action(ctx, ui, act);
+            } else {
+                ui->pointer_down = true;
+            }
+            return;
+        }
+    } else if (ui->page == MP_SET_PAGE_EDIT) {
+        if (mp_shared_pointer(ctx, ui, down, moved, x, y)) {
+            ui->pointer_down = down;
+            return;
+        }
+    }
     if (down && !moved) {
         ui->pointer_down = true;
         ui->motion = (mp_scroll_t){.sampled_ms = ctx->now_ms};
@@ -2423,6 +2734,7 @@ void mp_settings_pointer(mp_ctx_t *ctx, mp_settings_ui_t *ui, bool down, bool mo
             if (ui->pressed_idx >= 0 && reset_prompt_hit(x, y) != ui->pressed_idx) ui->pressed_idx = -1;
             return;
         }
+        if (ui->page == MP_SET_PAGE_WIFI && ui->wifi_forget_prompt) return;
         if (ui->reset_holding && !inside_hold(x, y)) {
             ui->reset_holding = false;
             ui->reset_hold_ms = 0;

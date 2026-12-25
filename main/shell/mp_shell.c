@@ -8,6 +8,7 @@
  *  - Enforces "提醒不坑局" alert deferral & auto-pause for games
  */
 #include "mp_shell.h"
+#include "mp_components.h"
 #include "mp_settings_shared.h"
 #include "mp_mcp_tools.h"
 #include "mp_camera_vision.h"
@@ -1016,6 +1017,8 @@ static const char *voice_caption(const char *text, bool en)
         return en ? "Checking reminders..." : "正在查看提醒...";
     if (!strncmp(p, "query_stock", 11))
         return en ? "Checking quotes..." : "正在查询行情...";
+    if (!strncmp(p, "self.music.", 11))
+        return en ? "Playing music..." : "正在为你点歌...";
     if (!strncmp(p, "self.", 5) || !strncmp(p, "pocket.", 7))
         return en ? "Working on it..." : "正在处理...";
     return text;
@@ -1038,6 +1041,185 @@ static void copy_assistant_caption(mp_shell_t *sh, const char *text)
         }
     }
     copy_transcript(dst, cap, voice_caption(text, sh->ctx.lang_en));
+}
+
+static bool voice_eq_any(const char *s, const char *const *list, size_t n)
+{
+    for (size_t i = 0; i < n; ++i) {
+        if (strcmp(s, list[i]) == 0) return true;
+    }
+    return false;
+}
+
+static size_t voice_strip_punct(const char *src, char *dst, size_t cap)
+{
+    if (!src || !dst || cap < 2u) return 0u;
+    static const char *const skip[] = {" ", "\t", "，", "。", "！", "·", "「", "」", ",", "."};
+    size_t n = 0u;
+    while (*src) {
+        size_t i = 0u;
+        for (; i < sizeof(skip) / sizeof(skip[0]); ++i) {
+            size_t sl = strlen(skip[i]);
+            if (!strncmp(src, skip[i], sl)) { src += sl; break; }
+        }
+        if (i < sizeof(skip) / sizeof(skip[0])) continue;
+        if (n + 1u >= cap) break;
+        dst[n++] = *src++;
+    }
+    dst[n] = '\0';
+    return n;
+}
+
+/* Direct voice-transcript music fast-path (modeled on bt-speaker's strict
+ * imperative parser): handles unambiguous song/FM/transport/radio commands
+ * locally right on ASR transcript so XiaoZhi's cloud search_music never
+ * hijacks NetEase playback or stalls 10s on follow-up listening. Leaves
+ * questions, negations, recommendations, and compound dialogs to the LLM. */
+static bool try_direct_voice_music(mp_shell_t *sh, const char *text)
+{
+    if (!sh || !text || !text[0]) return false;
+    if (sh->notices.dialog || sh->bg.has_active_alert || sh->settings_open ||
+        sh->cc_open || sh->switcher_open || sh->system_covered) return false;
+    if (strpbrk(text, "?!:;\n\r") || strstr(text, "？") || strstr(text, "、")) return false;
+
+    const char *q = text;
+    while (*q == ' ' || *q == '\t') ++q;
+    static const char *const wake_pfx[] = {"你好小智，", "你好小智,", "你好小智 ", "小智，", "小智,", "小智 "};
+    for (size_t i = 0; i < sizeof(wake_pfx) / sizeof(wake_pfx[0]); ++i) {
+        size_t l = strlen(wake_pfx[i]);
+        if (!strncmp(q, wake_pfx[i], l)) { q += l; break; }
+    }
+    while (*q == ' ' || *q == '\t') ++q;
+    static const char *const polite[] = {"请", "麻烦", "你", "帮我", "给我", "用网易云音乐", "用网易云", "在网易云"};
+    for (size_t i = 0; i < sizeof(polite) / sizeof(polite[0]); ++i) {
+        size_t l = strlen(polite[i]);
+        if (!strncmp(q, polite[i], l)) q += l;
+    }
+    while (*q == ' ' || *q == '\t') ++q;
+
+    char compact[96];
+    if (!voice_strip_punct(q, compact, sizeof(compact))) return false;
+
+    mp_mcp_cmd_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    bool matched = false;
+    bool ncm_active = sh->bg.ncm_playing || sh->bg.ncm_paused ||
+                      (sh->view == MP_SHELL_APP && sh->active_app == MP_ID_NETEASE);
+
+    static const char *const k_next[] = {"下一首", "下一曲", "换一首", "切歌", "下一首歌", "下一审"};
+    static const char *const k_prev[] = {"上一首", "上一曲", "上一首歌"};
+    static const char *const k_pause[] = {"暂停音乐", "暂停播放", "暂停歌", "音乐暂停"};
+    static const char *const k_stop[] = {"停止播放", "停止音乐", "关闭音乐", "关掉音乐"};
+    static const char *const k_resume[] = {"继续播放", "继续听歌", "恢复播放", "继续放歌"};
+    static const char *const k_gen_play[] = {"播放音乐", "放首歌", "放一首歌", "来首歌", "来一首歌", "听歌", "放首音乐", "播放网易云", "播放网易云音乐"};
+    static const char *const k_fm[] = {"播放私人FM", "播放私人fm", "私人FM", "私人fm", "打开私人FM", "打开私人fm", "听私人FM", "听私人fm"};
+    static const char *const k_radio[] = {"播放电台", "播放城市电台", "听电台", "放个电台", "听广播", "打开收音机", "播放收音机"};
+
+    if (ncm_active && voice_eq_any(compact, k_next, sizeof(k_next) / sizeof(k_next[0]))) {
+        cmd.tool = MP_MCP_TOOL_PLAY_MUSIC;
+        snprintf(cmd.action, sizeof(cmd.action), "next");
+        matched = true;
+    } else if (ncm_active && voice_eq_any(compact, k_prev, sizeof(k_prev) / sizeof(k_prev[0]))) {
+        cmd.tool = MP_MCP_TOOL_PLAY_MUSIC;
+        snprintf(cmd.action, sizeof(cmd.action), "prev");
+        matched = true;
+    } else if (ncm_active && voice_eq_any(compact, k_pause, sizeof(k_pause) / sizeof(k_pause[0]))) {
+        cmd.tool = MP_MCP_TOOL_PLAY_MUSIC;
+        snprintf(cmd.action, sizeof(cmd.action), "pause");
+        matched = true;
+    } else if (ncm_active && voice_eq_any(compact, k_stop, sizeof(k_stop) / sizeof(k_stop[0]))) {
+        cmd.tool = MP_MCP_TOOL_PLAY_MUSIC;
+        snprintf(cmd.action, sizeof(cmd.action), "stop");
+        matched = true;
+    } else if (ncm_active && voice_eq_any(compact, k_resume, sizeof(k_resume) / sizeof(k_resume[0]))) {
+        cmd.tool = MP_MCP_TOOL_PLAY_MUSIC;
+        snprintf(cmd.action, sizeof(cmd.action), "resume");
+        matched = true;
+    } else if (voice_eq_any(compact, k_gen_play, sizeof(k_gen_play) / sizeof(k_gen_play[0]))) {
+        cmd.tool = MP_MCP_TOOL_PLAY_MUSIC;
+        snprintf(cmd.action, sizeof(cmd.action), "play");
+        matched = true;
+    } else if (voice_eq_any(compact, k_fm, sizeof(k_fm) / sizeof(k_fm[0]))) {
+        cmd.tool = MP_MCP_TOOL_PLAY_MUSIC;
+        snprintf(cmd.action, sizeof(cmd.action), "fm");
+        matched = true;
+    } else if (voice_eq_any(compact, k_radio, sizeof(k_radio) / sizeof(k_radio[0]))) {
+        cmd.tool = MP_MCP_TOOL_APP_ACTION;
+        snprintf(cmd.app, sizeof(cmd.app), "radio");
+        snprintf(cmd.action, sizeof(cmd.action), "play");
+        matched = true;
+    } else {
+        static const char *const verbs[] = {"播放", "放一首", "放首", "来一首", "点一首", "我想听"};
+        size_t v = 0u;
+        for (; v < sizeof(verbs) / sizeof(verbs[0]); ++v) {
+            size_t vl = strlen(verbs[v]);
+            if (!strncmp(q, verbs[v], vl)) { q += vl; break; }
+        }
+        if (v < sizeof(verbs) / sizeof(verbs[0])) {
+            if (!strncmp(q, "一下", strlen("一下"))) q += strlen("一下");
+            if (!strncmp(q, "一首", 6u)) q += 6u;
+            if (!strncmp(q, "歌曲", 6u)) q += 6u;
+            else if (!strncmp(q, "歌，", strlen("歌，")) || !strncmp(q, "歌,", strlen("歌,"))) q += strlen("歌");
+            if (!strncmp(q, "，", 3u)) q += 3u;
+            else if (*q == ',') ++q;
+            while (*q == ' ') ++q;
+            if (!strchr(q, ',') && !strstr(q, "，")) {
+                size_t n = strlen(q);
+                while (n && (q[n - 1u] == ' ' || q[n - 1u] == '.')) --n;
+                if (n >= 3u && (!memcmp(q + n - 3u, "。", 3u) || !memcmp(q + n - 3u, "！", 3u))) n -= 3u;
+                if (n >= 6u && !memcmp(q, "《", 3u) && !memcmp(q + n - 3u, "》", 3u)) {
+                    q += 3u;
+                    n -= 6u;
+                }
+                bool single_cjk = (n == 3u && ((unsigned char)q[0] & 0xf0u) == 0xe0u);
+                if (n > 0u && n < sizeof(cmd.arg_str2) && !single_cjk) {
+                    char song[48];
+                    memcpy(song, q, n);
+                    song[n] = '\0';
+                    static const char *const deny[] = {
+                        "不要", "别放", "别播", "停止", "暂停", "继续", "一下", "什么", "怎么",
+                        "为什么", "能否", "可以", "吗", "呢", "然后", "再放", "。", "歌单", "列表",
+                        "电台", "音乐", "下一", "上一", "随机", "推荐", "类似", "适合", "一首",
+                        "几首", "的歌", "好听", "收藏", "喜欢", "蓝牙", "本地", "新闻", "视频",
+                        "故事", "专辑", "模式", "音量", "闹钟", "榜单", "相声", "广播", "评书",
+                        "播客", "有声书", "白噪音", "雨声", "海浪", "番茄", "录音", "留声",
+                        "之前", "刚才", "那首", "这首", "还是", "或者", "；", "：", "是谁", "的吗", "能不能", "://"
+                    };
+                    bool blocked = (!strcmp(song, "歌") || !strcmp(song, "歌曲") ||
+                                    !strcmp(song, "一曲") || !strcmp(song, "首歌") ||
+                                    !strcmp(song, "这首歌"));
+                    for (size_t i = 0; !blocked && i < sizeof(deny) / sizeof(deny[0]); ++i) {
+                        if (strstr(song, deny[i])) blocked = true;
+                    }
+                    if (!blocked) {
+                        cmd.tool = MP_MCP_TOOL_PLAY_MUSIC;
+                        snprintf(cmd.action, sizeof(cmd.action), "play");
+                        snprintf(cmd.arg_str2, sizeof(cmd.arg_str2), "%s", song);
+                        matched = true;
+                    }
+                }
+            }
+        }
+    }
+    if (!matched) return false;
+
+    mp_mcp_reply_t rep;
+    mp_mcp_execute_on_owner(&sh->ctx, &cmd, &rep);
+    /* Force immediate voice turn cancel so XiaoZhi cloud search_music / TTS
+     * cannot override or hold audio focus while NetEase/Radio plays. */
+    sh->sensors.voice_status = 5;
+    mp_voice_end(sh);
+    bool en = sh->ctx.lang_en;
+    if (strstr(rep.json, "login_required") != NULL) {
+        mp_shell_toast(sh, en ? "Scan QR to sign in NetEase" : "请先扫码登录网易云");
+    } else if (strstr(rep.json, "offline") != NULL) {
+        mp_shell_toast(sh, en ? "Connect Wi-Fi first" : "请先连接 Wi-Fi");
+    } else if (cmd.tool == MP_MCP_TOOL_PLAY_MUSIC && cmd.arg_str2[0]) {
+        char tip[64];
+        snprintf(tip, sizeof(tip), en ? "Playing · %.36s" : "正在播放 · %.36s", cmd.arg_str2);
+        mp_shell_toast(sh, tip);
+    }
+    return true;
 }
 
 void mp_shell_on_voice_event(mp_shell_t *sh, uint8_t status, const char *text, uint32_t now_ms)
@@ -1089,6 +1271,7 @@ void mp_shell_on_voice_event(mp_shell_t *sh, uint8_t status, const char *text, u
     if (status == 7 && text && text[0]) {
         sh->sensors.last_ai_text[0] = '\0';
         copy_transcript(sh->sensors.last_user_text, sizeof(sh->sensors.last_user_text), text);
+        if (try_direct_voice_music(sh, text)) return;
     } else if (status == 8 && text && text[0]) {
         copy_assistant_caption(sh, text);
     }
@@ -1363,7 +1546,7 @@ void mp_shell_pointer(mp_shell_t *sh, bool down, int16_t x, int16_t y, uint32_t 
         if (sh->settings_open) {
             if (!t->moved && (abs(dx) >= MP_GESTURE_AXIS_LOCK || abs(dy) >= MP_GESTURE_AXIS_LOCK)) {
                 t->moved = true;
-                t->sys_gesture = system_gesture(sh, dx, dy);
+                t->sys_gesture = sh->settings_ui.kbd_down ? 0 : system_gesture(sh, dx, dy);
             }
             if (t->sys_gesture && sh->settings_ui.reset_holding) {
                 sh->settings_ui.reset_holding = false;

@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "mp_hw_bridge.h"
+#include "mp_json_tiny.h"
 #include "mp_radar_net.h"
 #include "mp_shell.h"
 #include "mp_store.h"
@@ -198,7 +199,7 @@ static void test_radar_parsers(void)
         "\"lat\":40.90,\"lon\":-73.80,\"alt_baro\":24000,\"gs\":410,\"track\":45,\"baro_rate\":800,\"seen_pos\":2.1},"
         "{\"hex\":\"a22222\",\"flight\":\"B61803\",\"r\":\"N456JB\",\"t\":\"A321\","
         "\"lat\":40.72,\"lon\":-74.00,\"alt_baro\":8500,\"gs\":260,\"track\":220,\"baro_rate\":-500,\"seen_pos\":1.0},"
-        "{\"hex\":\"a33333\",\"flight\":\"GND01\",\"lat\":40.64,\"lon\":-73.78,\"alt_baro\":\"ground\"},"
+        "{\"hex\":\"a33333\",\"flight\":\"GND01\",\"lat\":40.64,\"lon\":-73.78,\"alt_baro\":\"ground\",\"alt_geom\":450},"
         "{\"hex\":\"a44444\",\"flight\":\"OLD01\",\"lat\":40.73,\"lon\":-74.01,\"alt_baro\":10000,\"seen_pos\":999}"
         "],\"total\":4}";
     assert(mp_radar_parse_adsb(adsb_ny, strlen(adsb_ny), 40.7128, -74.0060, 65.0, &snap));
@@ -207,6 +208,12 @@ static void test_radar_parsers(void)
     assert(snap.flights[0].alt_ft == 8500);
     assert(snap.flights[1].alt_ft == 24000);
     assert(snap.flights[0].dist_nm < snap.flights[1].dist_nm);
+
+    /* mp_json_tiny: escaped trailing backslash + \uXXXX UTF-8 decoding */
+    const char *j_esc = "{\"path\":\"C:\\\\\",\"name\":\"\\u4e2d\\u6587FM\"}";
+    char jout[32] = {0};
+    assert(mp_json_get_str(j_esc, "name", jout, sizeof(jout)));
+    assert(strcmp(jout, "中文FM") == 0);
 
     /* adsb.fi rejects malformed */
     assert(!mp_radar_parse_adsb("{\"msg\":\"err\"}", 13u, 40.7, -74.0, 65.0, &snap));

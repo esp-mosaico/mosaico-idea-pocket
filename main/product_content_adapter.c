@@ -78,6 +78,7 @@ typedef struct {
     bool ai_end_on_release;
     bool defer_modal_sync;
     bool was_sys_overlay;
+    bool was_panel_blocking;
     bool has_stepped;
     uint32_t last_step_ms;
     int16_t last_px;
@@ -692,6 +693,9 @@ static void audio_pump_task(void *arg)
 {
     pocket_adapter_t *p = (pocket_adapter_t *)arg;
     int16_t pcm[MP_AUDIO_FRAME_SAMPLES];
+    uint32_t last_underruns = 0u;
+    int64_t stat_t0 = esp_timer_get_time();
+    uint32_t stat_act = 0u, stat_rebuf = 0u, stat_susp = 0u, stat_wr_us = 0u, stat_werr = 0u;
     while (!atomic_load_explicit(&p->audio_task_stop, memory_order_acquire)) {
         if (!p->shell || atomic_load_explicit(&p->muted_atomic, memory_order_acquire)) {
             if (p->audio_stream_open) {
@@ -705,19 +709,49 @@ static void audio_pump_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
+        /* If hardware stream is already open and Xiaozhi holds audio focus (SUSPENDED),
+         * pause pumping BEFORE rendering from the PCM ring so the song's intro stays
+         * intact and begins smoothly the instant Xiaozhi finishes speaking. */
+        mosaico_board_product_audio_stream_snapshot_t snap = {0};
+        bool has_snap = false;
+        if (p->audio_stream_open) {
+            has_snap = mosaico_board_product_audio_stream_snapshot(p->audio_stream, &snap);
+            if (!has_snap) {
+                (void)mosaico_board_product_audio_stream_close(p->audio_stream);
+                p->audio_stream_open = false;
+            } else {
+                if (snap.underruns != last_underruns) {
+                    ESP_LOGW("mp_audio", "stream underruns=%lu (+%lu) queued=%lu state=%u",
+                             (unsigned long)snap.underruns,
+                             (unsigned long)(snap.underruns - last_underruns),
+                             (unsigned long)snap.queued_samples,
+                             (unsigned)snap.state);
+                    last_underruns = snap.underruns;
+                }
+                if (snap.state == MOSAICO_BOARD_PRODUCT_AUDIO_STREAM_SUSPENDED) {
+                    stat_susp++;
+                    vTaskDelay(pdMS_TO_TICKS(20));
+                    continue;
+                }
+            }
+        }
         /* Hardware ES8311 owns master volume; render at full 1.0f digital headroom */
         bool active = mp_audio_render_frame(&p->shell->audio, pcm, 1.0f);
         if (!active) {
             if (p->audio_stream_open) {
-                /* Flush 2 zero frames once and close promptly (~60 ms) to avoid
-                 * 25 ms underrun pop and let the 5V Class-D PA gate off cleanly. */
-                if (p->silent_frames < 2u) {
+                bool stream_rebuffering = p->shell->audio.stream_open && !p->shell->audio.stream_paused;
+                if (stream_rebuffering) stat_rebuf++;
+                /* Keep hardware stream open across transient network rebuffering (up to 3s)
+                 * to avoid ES8311 I2C mute/unmute churn & audible PA pops. For normal short
+                 * SFX/paused/idle audio, flush 2 zero frames and close promptly (~60 ms). */
+                uint32_t close_after = stream_rebuffering ? 150u : 3u;
+                if (stream_rebuffering || p->silent_frames < 2u) {
                     memset(pcm, 0, sizeof(pcm));
                     (void)mosaico_board_product_audio_stream_write(
-                        p->audio_stream, pcm, MP_AUDIO_FRAME_SAMPLES, 20);
+                        p->audio_stream, pcm, MP_AUDIO_FRAME_SAMPLES, 40);
                 }
                 p->silent_frames++;
-                if (p->silent_frames >= 3u) {
+                if (p->silent_frames >= close_after) {
                     (void)mosaico_board_product_audio_stream_close(p->audio_stream);
                     p->audio_stream_open = false;
                     p->silent_frames = 0;
@@ -726,29 +760,55 @@ static void audio_pump_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
+        stat_act++;
         p->silent_frames = 0;
         if (!p->audio_stream_open) {
             if (mosaico_board_product_audio_stream_open(&p->audio_stream) == ESP_OK) {
                 p->audio_stream_open = true;
+                last_underruns = 0u;
+                has_snap = mosaico_board_product_audio_stream_snapshot(p->audio_stream, &snap);
+                if (has_snap && snap.state == MOSAICO_BOARD_PRODUCT_AUDIO_STREAM_SUSPENDED) {
+                    stat_susp++;
+                    vTaskDelay(pdMS_TO_TICKS(20));
+                    continue;
+                }
             } else {
                 vTaskDelay(pdMS_TO_TICKS(20));
                 continue;
             }
         }
-        mosaico_board_product_audio_stream_snapshot_t snap;
-        if (!mosaico_board_product_audio_stream_snapshot(p->audio_stream, &snap)) {
-            (void)mosaico_board_product_audio_stream_close(p->audio_stream);
-            p->audio_stream_open = false;
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
-        if (snap.state == MOSAICO_BOARD_PRODUCT_AUDIO_STREAM_SUSPENDED) {
-            /* Voice assistant holds audio focus; stay open & idle without thrashing */
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
+        int64_t tw0 = esp_timer_get_time();
         esp_err_t werr = mosaico_board_product_audio_stream_write(
-            p->audio_stream, pcm, MP_AUDIO_FRAME_SAMPLES, 40);
+            p->audio_stream, pcm, MP_AUDIO_FRAME_SAMPLES, 80);
+        /* Never drop a rendered 20 ms frame on transient queue backpressure: retry once. */
+        if (werr == ESP_ERR_TIMEOUT &&
+            !atomic_load_explicit(&p->audio_task_stop, memory_order_acquire) &&
+            !atomic_load_explicit(&p->muted_atomic, memory_order_acquire)) {
+            werr = mosaico_board_product_audio_stream_write(
+                p->audio_stream, pcm, MP_AUDIO_FRAME_SAMPLES, 80);
+        }
+        stat_wr_us += (uint32_t)(esp_timer_get_time() - tw0);
+        if (werr != ESP_OK) stat_werr++;
+        int64_t tnow = esp_timer_get_time();
+        if (tnow - stat_t0 >= 2000000LL) {
+            if (stat_rebuf > 0u || stat_werr > 0u) {
+                ESP_LOGW("mp_audio", "pump2s act=%lu rebuf=%lu susp=%lu werr=%lu wr_ms=%lu und=%lu ring=%lu q=%lu",
+                         (unsigned long)stat_act, (unsigned long)stat_rebuf, (unsigned long)stat_susp,
+                         (unsigned long)stat_werr, (unsigned long)(stat_wr_us / 1000u),
+                         (unsigned long)snap.underruns,
+                         (unsigned long)mp_audio_stream_buffered(&p->shell->audio),
+                         (unsigned long)snap.queued_samples);
+            } else {
+                ESP_LOGD("mp_audio", "pump2s act=%lu rebuf=%lu susp=%lu werr=%lu wr_ms=%lu und=%lu ring=%lu q=%lu",
+                         (unsigned long)stat_act, (unsigned long)stat_rebuf, (unsigned long)stat_susp,
+                         (unsigned long)stat_werr, (unsigned long)(stat_wr_us / 1000u),
+                         (unsigned long)snap.underruns,
+                         (unsigned long)mp_audio_stream_buffered(&p->shell->audio),
+                         (unsigned long)snap.queued_samples);
+            }
+            stat_t0 = tnow;
+            stat_act = stat_rebuf = stat_susp = stat_wr_us = stat_werr = 0u;
+        }
         if (werr == ESP_ERR_INVALID_STATE) {
             /* Only close if stream actually vanished; suspended focus recovers automatically */
             if (!mosaico_board_product_audio_stream_snapshot(p->audio_stream, &snap)) {
@@ -895,6 +955,7 @@ static void product_start(void *context)
     esp_log_level_set("mp_perf", ESP_LOG_INFO);
     esp_log_level_set("mp_mcp", ESP_LOG_INFO);
     esp_log_level_set("mp_photo", ESP_LOG_INFO);
+    esp_log_level_set("mp_ncm", ESP_LOG_INFO);
 #endif
     (void)mp_shell_init(p->shell, &s_store, p->app_arena);
     mp_hw_init(p->shell);
@@ -944,6 +1005,7 @@ static void product_start(void *context)
     p->has_stepped = false;
     p->last_step_ms = p->now_ms;
     p->was_sys_overlay = false;
+    p->was_panel_blocking = false;
     p->canvas_bound = false;
     p->touch_active = false;
     p->pinch_captured = false;
@@ -984,8 +1046,10 @@ static void product_start(void *context)
     atomic_store_explicit(&p->audio_task_stop, false, memory_order_release);
     atomic_store_explicit(&p->audio_task_done, true, memory_order_release);
     p->audio_task = NULL;
+    /* Priority 7 on Core 1: strictly above GSP render (Prio 5) & AFE fetch (Prio 6),
+     * right below mosaico_paudio (Prio 8) & XiaoZhi TTS (Prio 9-10). */
     if (xTaskCreatePinnedToCoreWithCaps(
-            audio_pump_task, "mp_audio", 4096u, p, 4, &p->audio_task, 1,
+            audio_pump_task, "mp_audio", 4096u, p, 7, &p->audio_task, 1,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
         atomic_store_explicit(&p->audio_task_done, false, memory_order_release);
     }
@@ -1220,11 +1284,16 @@ static void pocket_step_frame(pocket_adapter_t *p, uint32_t now_ms, uint32_t ela
     p->last_step_ms = now_ms;
     p->now_ms = now_ms;
 
-    bool sys_busy = system_overlay_active();
+    bool panel_blocking = camera_blocking_overlay();
+    bool sys_busy = panel_blocking || mosaico_rt_voice_overlay_active();
+    if (!p->was_panel_blocking && panel_blocking) {
+        /* Only invalidate MCP context when a real blocking system panel/sleep opens,
+         * NOT when the XiaoZhi voice card opens to execute foreground app MCP actions! */
+        mp_mcp_context_changed();
+    }
     if (!p->was_sys_overlay && sys_busy) {
         p->ai_end_on_release = false;
         p->defer_modal_sync = false;
-        mp_mcp_context_changed();
         /* Yield modal gesture ownership so native voice card / Wi-Fi / QR can dismiss cleanly */
         mosaico_rt_set_product_modal(false);
     } else if (p->was_sys_overlay && !sys_busy) {
@@ -1234,8 +1303,9 @@ static void pocket_step_frame(pocket_adapter_t *p, uint32_t now_ms, uint32_t ela
         p->shell->last_fb_clean = false;
         p->shell->dirty = true;
     }
+    p->was_panel_blocking = panel_blocking;
     p->was_sys_overlay = sys_busy;
-    p->shell->system_covered = sys_busy;
+    p->shell->system_covered = panel_blocking;
 
     if (sys_busy) {
         mosaico_key_detector_cancel(&p->ai_key);

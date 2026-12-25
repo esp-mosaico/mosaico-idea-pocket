@@ -32,6 +32,7 @@ static void move_to(mp_settings_ui_t *ui, uint8_t page)
     ui->page = page;
     ui->scroll_y = page == MP_SET_PAGE_SHARED ? ui->shared_scroll : 0;
     ui->reveal = false;
+    mp_vibe_kbd_clear_press(ui);
 }
 
 static void notify(mp_ctx_t *ctx, const char *zh, const char *en)
@@ -132,112 +133,417 @@ void mp_shared_tick(mp_ctx_t *ctx, mp_settings_ui_t *ui)
     }
 }
 
-static void button_styled(mp_canvas_t *fb, int x, int y, int w, int h,
-                          const char *label, bool on, bool dim)
-{
-    mp_gfx_fill_round_rect(fb, x, y, w, h, 14, on ? MP_C_TEXT : MP_C_HERO);
-    if (!on) mp_gfx_stroke_round_rect(fb, x, y, w, h, 14, 1, MP_C_GRAY5, dim ? 55 : 95);
-    mp_ui_label(fb, (mp_box_t){x, y, w, h}, MP_TYPE_CAPTION, MP_ALIGN_CENTER,
-                label, on ? MP_C_BG : (dim ? MP_C_TEXT_SEC : MP_C_TEXT));
-}
-
 static void button(mp_canvas_t *fb, int x, int y, int w, int h, const char *label, bool on)
 {
-    button_styled(fb, x, y, w, h, label, on, false);
+    mp_gfx_fill_round_rect(fb, x, y, w, h, 14, on ? MP_C_TEXT : MP_C_HERO);
+    if (!on) mp_gfx_stroke_round_rect(fb, x, y, w, h, 14, 1, MP_C_GRAY5, 95);
+    mp_ui_label(fb, (mp_box_t){x, y, w, h}, MP_TYPE_CAPTION, MP_ALIGN_CENTER,
+                label, on ? MP_C_BG : MP_C_TEXT);
 }
 
-/* The same layout maps touches, labels and symbols on both language pages. */
-static const char *const keypad[3][3] = {
-    {"qwertyuiop", "asdfghjkl_", "zxcvbnm.-@"},
-    {"QWERTYUIOP", "ASDFGHJKL_", "ZXCVBNM.-@"},
-    {"1234567890", "!@#$%^&*()", "-_=/+?:,.;"}
+/* --- 1:1 Vibe Mode Keyboard (exact compile_vui.py / vibe_design.py / vui.c geometry) ---
+ * Container: x=0, y=224, w=480, h=233 (rows at y=224, 283, 342, 401; key h=52, r=8).
+ * Row 0 (10 keys): x0=12, step=46, w=42
+ * Row 1 ( 9 keys): x0=35, step=46, w=42 (staggered centered)
+ * Row 2 ( 7 keys): x0=81, step=46, w=42 + Shift(x=12,w=60) + Backspace(x=408,w=60)
+ * Row 3          : Mode(x=12,w=76) + Space(x=96,w=288) + GO(x=392,w=76)
+ */
+#define VKB_Y0        224
+#define VKB_ROW_STEP   59
+#define VKB_KEY_H      52
+#define VKB_KEY_W      42
+#define VKB_KEY_STEP   46
+#define VKB_KEY_R       8
+#define VKB_FLASH_MS   90u
+
+#define VKB_CODE_SHIFT   1u
+#define VKB_CODE_MODE    2u
+#define VKB_CODE_EYE     3u
+#define VKB_CODE_BKSP    8u
+#define VKB_CODE_SUBMIT 13u
+
+/* Exact Vibe Mode colors: TILE #272A2D (MP_C_HERO), PRESSED #3D4145 (MP_C_GRAY5),
+ * ORANGE #FF6439 (MP_C_ORANGE), TEXT #F3F4F2 (MP_C_TEXT), BG #090A0B (MP_C_BG). */
+static const char *const k_vkb_rows[4][3] = {
+    {"qwertyuiop", "asdfghjkl", "zxcvbnm"},
+    {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"},
+    {"1234567890", "@#$%&*-+=", "!?.,:/;"},
+    {"1234567890", "_\\|~^[]{}", "<>*!+=-"},
 };
-static const char *const extra[3] = {"[]{}<>|~", "\\'\"'!\x60^:", " #$%&?@."};
+static const int k_vkb_x0[3] = {12, 35, 81};
 
-static char key_at(int layout, int col, int row)
+static bool vkb_char_allowed(char ch, bool key_only)
 {
-    if (layout == 3) return col < 8 ? extra[row][col] : ' ';
-    return keypad[layout][row][col];
+    if (!key_only) return ch >= 32 && ch <= 126;
+    return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
 }
 
-void mp_vibe_kbd_render(mp_canvas_t *fb, const mp_settings_ui_t *ui, bool en,
+typedef struct {
+    int x, y, w, h;
+    uint8_t code;
+} vkb_hit_t;
+
+static vkb_hit_t vkb_hit_test(const mp_settings_ui_t *ui, int x, int y,
+                              bool secret_mask, bool key_only)
+{
+    vkb_hit_t none = {0, 0, 0, 0, 0};
+    int mode = ui->keyboard & 3;
+    if (key_only && (mode == 1 || mode == 3)) mode = 0;
+
+    if (secret_mask && x >= 392 && x < 464 && y >= 96 && y < 160) {
+        return (vkb_hit_t){392, 96, 72, 64, VKB_CODE_EYE};
+    }
+    if (y < VKB_Y0 - 4 || y >= VKB_Y0 + 3 * VKB_ROW_STEP + VKB_KEY_H + 8) return none;
+
+    /* Rows 0..2 character keys (generous +/-2px horizontal touch margin in the 4px gutter) */
+    for (int r = 0; r < 3; ++r) {
+        int ry = VKB_Y0 + r * VKB_ROW_STEP;
+        if (y < ry - 3 || y >= ry + VKB_KEY_H + 4) continue;
+        const char *row = k_vkb_rows[mode][r];
+        int len = (int)strlen(row);
+        int x0 = k_vkb_x0[r];
+        if (r == 2) {
+            if (x >= 8 && x < 76) {
+                if (key_only) return none;
+                return (vkb_hit_t){12, ry, 60, VKB_KEY_H, VKB_CODE_SHIFT};
+            }
+            if (x >= 404 && x < 472) {
+                return (vkb_hit_t){408, ry, 60, VKB_KEY_H, VKB_CODE_BKSP};
+            }
+        }
+        if (x >= x0 - 2 && x < x0 + len * VKB_KEY_STEP) {
+            int col = (x - (x0 - 2)) / VKB_KEY_STEP;
+            if (col >= 0 && col < len) {
+                char ch = row[col];
+                if (vkb_char_allowed(ch, key_only)) {
+                    return (vkb_hit_t){x0 + col * VKB_KEY_STEP, ry, VKB_KEY_W, VKB_KEY_H, (uint8_t)ch};
+                }
+            }
+        }
+        return none;
+    }
+
+    /* Row 3 action bar (y = 401..453) */
+    int r3y = VKB_Y0 + 3 * VKB_ROW_STEP;
+    if (y >= r3y - 3 && y < r3y + VKB_KEY_H + 6) {
+        if (x >= 8 && x < 92) return (vkb_hit_t){12, r3y, 76, VKB_KEY_H, VKB_CODE_MODE};
+        if (x >= 92 && x < 388) {
+            return (vkb_hit_t){96, r3y, 288, VKB_KEY_H, (uint8_t)(key_only ? '_' : ' ')};
+        }
+        if (x >= 388 && x < 472) return (vkb_hit_t){392, r3y, 76, VKB_KEY_H, VKB_CODE_SUBMIT};
+    }
+    return none;
+}
+
+static void draw_shift_icon(mp_canvas_t *fb, int cx, int cy, uint16_t color, bool filled)
+{
+    /* Crisp upward Shift arrow centered at (cx, cy), matching Vibe Mode 32px icon weight. */
+    if (filled) {
+        mp_gfx_fill_tri(fb, (float)cx, (float)(cy - 11),
+                        (float)(cx - 11), (float)cy,
+                        (float)(cx + 11), (float)cy, color, 255);
+        mp_gfx_fill_rect(fb, cx - 5, cy, 11, 10, color);
+    } else {
+        mp_gfx_line(fb, (float)cx, (float)(cy - 11), (float)(cx - 11), (float)cy, 2.2f, color, 255);
+        mp_gfx_line(fb, (float)cx, (float)(cy - 11), (float)(cx + 11), (float)cy, 2.2f, color, 255);
+        mp_gfx_line(fb, (float)(cx - 11), (float)cy, (float)(cx - 5), (float)cy, 2.2f, color, 255);
+        mp_gfx_line(fb, (float)(cx + 5), (float)cy, (float)(cx + 11), (float)cy, 2.2f, color, 255);
+        mp_gfx_line(fb, (float)(cx - 5), (float)cy, (float)(cx - 5), (float)(cy + 10), 2.2f, color, 255);
+        mp_gfx_line(fb, (float)(cx + 5), (float)cy, (float)(cx + 5), (float)(cy + 10), 2.2f, color, 255);
+        mp_gfx_line(fb, (float)(cx - 5), (float)(cy + 10), (float)(cx + 5), (float)(cy + 10), 2.2f, color, 255);
+    }
+}
+
+static void draw_vkb_key(mp_canvas_t *fb, int x, int y, int w, int h,
+                         const char *label, mp_font_id_t font,
+                         uint16_t bg, uint16_t fg)
+{
+    mp_gfx_fill_round_rect(fb, x, y, w, h, VKB_KEY_R, bg);
+    if (label && label[0]) {
+        int lh = mp_font_line_height(font);
+        int ty = y + (h - lh) / 2;
+        mp_font_draw_aligned(fb, font, x, ty, w, MP_ALIGN_CENTER, label, fg, 255);
+    }
+}
+
+void mp_vibe_kbd_clear_press(mp_settings_ui_t *ui)
+{
+    if (!ui) return;
+    ui->kbd_down = false;
+    ui->kbd_flash_ms = 0;
+    ui->kbd_key_code = 0;
+    ui->kbd_key_x = ui->kbd_key_y = ui->kbd_key_w = ui->kbd_key_h = 0;
+}
+
+void mp_vibe_kbd_tick(mp_ctx_t *ctx, mp_settings_ui_t *ui, uint32_t dt_ms)
+{
+    if (!ui || ui->kbd_down || ui->kbd_flash_ms == 0) return;
+    if (dt_ms >= ui->kbd_flash_ms) {
+        ui->kbd_flash_ms = 0;
+        ui->kbd_key_code = 0;
+        if (ctx && ctx->owner) ctx->owner->dirty = true;
+    } else {
+        ui->kbd_flash_ms = (uint16_t)(ui->kbd_flash_ms - dt_ms);
+    }
+}
+
+void mp_vibe_kbd_render(mp_canvas_t *fb, const mp_settings_ui_t *ui,
+                        const char *placeholder,
                         const char *hint_left, const char *hint_right, uint16_t hint_right_col,
                         const char *submit_label, bool submit_ready,
                         bool secret_mask, bool key_only)
 {
+    int mode = ui->keyboard & 3;
+    if (key_only && (mode == 1 || mode == 3)) mode = 0;
     bool hide = secret_mask && !ui->reveal;
+    bool press_vis = (ui->kbd_down || ui->kbd_flash_ms > 0) && ui->kbd_key_code != 0;
+
+    /* Input card matching Vibe Mode vibe_design.py: rect(16, 96, 448, 64) */
+    mp_gfx_fill_round_rect(fb, 16, 96, 448, 64, 18, MP_C_CARD);
+    mp_gfx_stroke_round_rect(fb, 16, 96, 448, 64, 18, 1, MP_C_GRAY5, MP_BORDER_CARD_A);
+
+    if (ui->waiting) {
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 36, 114, 340, MP_ALIGN_LEFT, "...", MP_C_TEXT_SEC, 255);
+    } else if (ui->draft[0] == '\0') {
+        const char *ph = (placeholder && placeholder[0]) ? placeholder : "_";
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 36, 114, 340, MP_ALIGN_LEFT, ph, MP_C_TEXT_SEC, 255);
+    } else if (hide) {
+        /* Crisp centered mask dots matching Vibe Mode center_mask_glyphs=True */
+        size_t len = strlen(ui->draft);
+        size_t dots = len > 22u ? 22u : len;
+        for (size_t i = 0; i < dots; ++i) {
+            mp_gfx_fill_circle(fb, 44.0f + (float)i * 15.0f, 128.0f, 4.5f, MP_C_TEXT, 255);
+        }
+    } else {
+        const char *tail = ui->draft;
+        while (*tail && mp_font_measure(MP_FONT_BODY, tail) > 340) {
+            do tail++; while (((unsigned char)*tail & 0xc0) == 0x80);
+        }
+        mp_font_draw_aligned(fb, MP_FONT_BODY, 36, 114, 340, MP_ALIGN_LEFT, tail, MP_C_TEXT, 255);
+    }
+    if (secret_mask) {
+        if (press_vis && ui->kbd_key_code == VKB_CODE_EYE) {
+            mp_gfx_fill_round_rect(fb, 400, 104, 56, 48, 12, MP_C_HERO);
+        }
+        mp_vibe_icon(fb, hide ? MP_VI_HIDE : MP_VI_EYE, 428, 128);
+    }
+
+    /* Hint / length bar below input card (y=172..216, matching Vibe password_error slot) */
     if (hint_left && hint_left[0]) {
-        mp_font_draw_aligned(fb, MP_FONT_SM, 24, 97, 290, MP_ALIGN_LEFT,
+        mp_font_draw_aligned(fb, MP_FONT_SM, 28, 178, 296, MP_ALIGN_LEFT,
                              hint_left, MP_C_TEXT_SEC, 255);
     }
     if (hint_right && hint_right[0]) {
-        mp_font_draw_aligned(fb, MP_FONT_SM, 314, 97, 142, MP_ALIGN_RIGHT,
+        mp_font_draw_aligned(fb, MP_FONT_SM, 324, 178, 128, MP_ALIGN_RIGHT,
                              hint_right, hint_right_col, 255);
     }
-    mp_gfx_fill_round_rect(fb, 22, 120, 436, 52, 14, MP_C_CARD);
-    mp_gfx_stroke_round_rect(fb, 22, 120, 436, 52, 14, 1, MP_C_GRAY5, MP_BORDER_CARD_A);
 
-    char masked[68];
-    const char *tail = ui->draft;
-    if (hide) {
-        size_t len = strlen(ui->draft);
-        if (len > 32u) len = 32u;
-        memset(masked, '*', len);
-        masked[len] = '\0';
-        tail = masked;
+    /* Rows 0..2 staggered character keys */
+    for (int r = 0; r < 3; ++r) {
+        int ry = VKB_Y0 + r * VKB_ROW_STEP;
+        const char *row = k_vkb_rows[mode][r];
+        int len = (int)strlen(row);
+        int x0 = k_vkb_x0[r];
+        for (int c = 0; c < len; ++c) {
+            char ch = row[c];
+            if (!vkb_char_allowed(ch, key_only)) continue;
+            int kx = x0 + c * VKB_KEY_STEP;
+            bool is_p = press_vis && ui->kbd_key_code == (uint8_t)ch &&
+                        ui->kbd_key_x == kx && ui->kbd_key_y == ry;
+            char lbl[2] = {ch, 0};
+            draw_vkb_key(fb, kx, ry, VKB_KEY_W, VKB_KEY_H, lbl, MP_FONT_BODY,
+                         is_p ? MP_C_GRAY5 : MP_C_HERO, MP_C_TEXT);
+        }
     }
-    while (*tail && mp_font_measure(MP_FONT_BODY, tail) > 342) {
-        do tail++; while (((unsigned char)*tail & 0xc0) == 0x80);
-    }
-    mp_font_draw_aligned(fb, MP_FONT_BODY, 34, 130, 348, MP_ALIGN_LEFT,
-                         ui->waiting ? "..." : *tail ? tail : "_", MP_C_TEXT, 255);
-    if (secret_mask) mp_vibe_icon(fb, hide ? MP_VI_EYE : MP_VI_HIDE, 425, 146);
 
-    for (int row = 0; row < 3; ++row) for (int col = 0; col < 10; ++col) {
-        char text[2] = {key_at(ui->keyboard, col, row), 0};
-        bool allowed = !key_only || strchr("abcdefghijklmnopqrstuvwxyz0123456789_", text[0]);
-        if (allowed && *text != ' ') button(fb, 12 + col * 46, 184 + row * 64, 42, 58, text, false);
+    /* Row 2 left: Shift / #+= / 123 (x=12, y=342, w=60, h=52) */
+    int r2y = VKB_Y0 + 2 * VKB_ROW_STEP;
+    if (!key_only) {
+        bool shift_p = press_vis && ui->kbd_key_code == VKB_CODE_SHIFT;
+        if (mode < 2) {
+            bool caps = (mode == 1);
+            uint16_t sbg = caps ? MP_C_TEXT : (shift_p ? MP_C_GRAY5 : MP_C_HERO);
+            uint16_t sfg = caps ? MP_C_BG : MP_C_TEXT;
+            draw_vkb_key(fb, 12, r2y, 60, VKB_KEY_H, NULL, MP_FONT_SM, sbg, sfg);
+            draw_shift_icon(fb, 42, r2y + VKB_KEY_H / 2, sfg, caps);
+        } else {
+            draw_vkb_key(fb, 12, r2y, 60, VKB_KEY_H, mode == 2 ? "#+=" : "123", MP_FONT_SM,
+                         shift_p ? MP_C_GRAY5 : MP_C_HERO, MP_C_TEXT);
+        }
     }
-    button(fb, 20, 380, 86, 68, ui->keyboard == 0 ? (key_only ? "123" : "ABC") :
-           ui->keyboard == 1 ? "123" : !key_only && ui->keyboard == 2 ? "#+=" : "abc", false);
-    button(fb, 112, 380, 112, 68, key_only ? "_" : en ? "Space" : "空格", false);
-    button(fb, 230, 380, 82, 68, "", false);
-    mp_vibe_icon(fb, MP_VI_BACKSPACE, 271, 414);
+
+    /* Row 2 right: Backspace (x=408, y=342, w=60, h=52) */
+    bool bksp_p = press_vis && ui->kbd_key_code == VKB_CODE_BKSP;
+    draw_vkb_key(fb, 408, r2y, 60, VKB_KEY_H, NULL, MP_FONT_SM,
+                 bksp_p ? MP_C_GRAY5 : MP_C_HERO, MP_C_TEXT);
+    mp_vibe_icon(fb, MP_VI_BACKSPACE, 438, r2y + VKB_KEY_H / 2);
+
+    /* Row 3: 123/ABC (x=12,w=76) + space/_ (x=96,w=288) + GO (x=392,w=76) */
+    int r3y = VKB_Y0 + 3 * VKB_ROW_STEP;
+    bool mode_p = press_vis && ui->kbd_key_code == VKB_CODE_MODE;
+    draw_vkb_key(fb, 12, r3y, 76, VKB_KEY_H, mode >= 2 ? "ABC" : "123", MP_FONT_SM,
+                 mode_p ? MP_C_GRAY5 : MP_C_HERO, MP_C_TEXT);
+
+    uint8_t sp_code = (uint8_t)(key_only ? '_' : ' ');
+    bool sp_p = press_vis && ui->kbd_key_code == sp_code && ui->kbd_key_y == r3y;
+    draw_vkb_key(fb, 96, r3y, 288, VKB_KEY_H, key_only ? "_" : "space", MP_FONT_SM,
+                 sp_p ? MP_C_GRAY5 : MP_C_HERO, MP_C_TEXT);
+
     bool can_submit = submit_ready && !ui->waiting;
-    button_styled(fb, 318, 380, 142, 68, submit_label, can_submit, !can_submit);
+    bool go_p = press_vis && ui->kbd_key_code == VKB_CODE_SUBMIT;
+    uint16_t go_bg = can_submit ? (go_p ? MP_C_TEXT : MP_C_ORANGE) : (go_p ? MP_C_GRAY5 : MP_C_HERO);
+    uint16_t go_fg = can_submit ? (go_p ? MP_C_BG : MP_C_TEXT) : MP_C_TEXT_SEC;
+    draw_vkb_key(fb, 392, r3y, 76, VKB_KEY_H,
+                 (submit_label && submit_label[0]) ? submit_label : "GO",
+                 MP_FONT_SM, go_bg, go_fg);
+
+    /* Vibe Mode key_preview() magnified 62x72 bubble floating directly above pressed char key! */
+    if (press_vis && ui->kbd_key_code >= 33 && ui->kbd_key_code <= 126 && ui->kbd_key_w > 0) {
+        int bx = mp_clampi(ui->kbd_key_x + ui->kbd_key_w / 2 - 31, 4, 414);
+        int by = ui->kbd_key_y - 78;
+        int bw = 62, bh = 72;
+        mp_gfx_fill_round_rect_a(fb, bx - 2, by - 2, bw + 4, bh + 4, 12, MP_C_BG, 210);
+        mp_gfx_fill_round_rect(fb, bx, by, bw, bh, 10, MP_C_TEXT);
+
+        const mp_font_face_t *face = mp_font_get(MP_FONT_LG);
+        const mp_glyph_t *g = face ? mp_font_find_glyph(face, (uint32_t)ui->kbd_key_code) : NULL;
+        if (face && g && g->w > 0 && g->h > 0) {
+            const float scale = 1.35f;
+            int gw = (int)(g->w * scale + 0.5f);
+            int gh = (int)(g->h * scale + 0.5f);
+            int gx = bx + (bw - gw) / 2;
+            int gy = by + (bh - gh) / 2;
+            mp_font_blit_glyph(fb, face, g, gx, gy, scale, MP_C_BG, 255);
+        } else {
+            char ch_s[2] = {(char)ui->kbd_key_code, 0};
+            int lh = mp_font_line_height(MP_FONT_LG);
+            mp_font_draw_aligned(fb, MP_FONT_LG, bx, by + (bh - lh) / 2, bw,
+                                 MP_ALIGN_CENTER, ch_s, MP_C_BG, 255);
+        }
+    }
+}
+
+static int vkb_commit_hit(mp_ctx_t *ctx, mp_settings_ui_t *ui, uint8_t code,
+                          size_t max_len, bool secret_mask, bool key_only, bool submit_ready)
+{
+    if (code == 0) return 0;
+    int mode = ui->keyboard & 3;
+    if (key_only && (mode == 1 || mode == 3)) mode = 0;
+
+    if (code == VKB_CODE_EYE) {
+        if (secret_mask) ui->reveal = !ui->reveal;
+        mp_shell_feedback(ctx);
+        return 0;
+    }
+    if (code == VKB_CODE_SHIFT) {
+        if (!key_only) {
+            if (mode == 0) ui->keyboard = 1;
+            else if (mode == 1) ui->keyboard = 0;
+            else if (mode == 2) ui->keyboard = 3;
+            else ui->keyboard = 2;
+            mp_shell_feedback(ctx);
+        }
+        return 0;
+    }
+    if (code == VKB_CODE_MODE) {
+        ui->keyboard = (mode >= 2) ? 0 : 2;
+        mp_shell_feedback(ctx);
+        return 0;
+    }
+    if (code == VKB_CODE_BKSP) {
+        size_t n = strlen(ui->draft);
+        if (n) {
+            do --n; while (n && ((unsigned char)ui->draft[n] & 0xc0) == 0x80);
+            memset(ui->draft + n, 0, sizeof(ui->draft) - n);
+        }
+        mp_shell_feedback(ctx);
+        return 0;
+    }
+    if (code == VKB_CODE_SUBMIT) {
+        mp_shell_feedback(ctx);
+        return submit_ready ? 1 : -1;
+    }
+    if (code >= 32 && code <= 126 && vkb_char_allowed((char)code, key_only)) {
+        size_t n = strlen(ui->draft);
+        if (n < max_len && n + 1u < sizeof(ui->draft)) {
+            ui->draft[n] = (char)code;
+            ui->draft[n + 1] = '\0';
+        }
+        mp_shell_feedback(ctx);
+    }
+    return 0;
+}
+
+bool mp_vibe_kbd_pointer(mp_ctx_t *ctx, mp_settings_ui_t *ui, bool down, bool moved,
+                         int x, int y, size_t max_len, bool secret_mask, bool key_only,
+                         bool submit_ready, int *out_submit_action)
+{
+    if (out_submit_action) *out_submit_action = 0;
+    if (!ui || ui->waiting) return false;
+
+    if (down && !moved) {
+        vkb_hit_t h = vkb_hit_test(ui, x, y, secret_mask, key_only);
+        if (h.code == 0) {
+            mp_vibe_kbd_clear_press(ui);
+            return false;
+        }
+        ui->kbd_down = true;
+        ui->kbd_flash_ms = 0;
+        ui->kbd_key_x = (int16_t)h.x;
+        ui->kbd_key_y = (int16_t)h.y;
+        ui->kbd_key_w = (int16_t)h.w;
+        ui->kbd_key_h = (int16_t)h.h;
+        ui->kbd_key_code = h.code;
+        if (ctx && ctx->owner) ctx->owner->dirty = true;
+        return true;
+    }
+
+    if (!ui->kbd_down) return false;
+
+    if (down) {
+        /* Slide-to-correct: update live magnified preview if finger slides onto another key. */
+        vkb_hit_t h = vkb_hit_test(ui, x, y, secret_mask, key_only);
+        if (h.code != ui->kbd_key_code || h.x != ui->kbd_key_x || h.y != ui->kbd_key_y) {
+            ui->kbd_key_x = (int16_t)h.x;
+            ui->kbd_key_y = (int16_t)h.y;
+            ui->kbd_key_w = (int16_t)h.w;
+            ui->kbd_key_h = (int16_t)h.h;
+            ui->kbd_key_code = h.code;
+            if (ctx && ctx->owner) ctx->owner->dirty = true;
+        }
+        return true;
+    }
+
+    /* Pointer UP: commit the key currently under the finger (off-keyboard release cancels). */
+    vkb_hit_t h = vkb_hit_test(ui, x, y, secret_mask, key_only);
+    uint8_t code = h.code;
+    ui->kbd_down = false;
+    int act = vkb_commit_hit(ctx, ui, code, max_len, secret_mask, key_only, submit_ready);
+    if (act == 1 || code == VKB_CODE_EYE || code == VKB_CODE_SHIFT || code == VKB_CODE_MODE) {
+        mp_vibe_kbd_clear_press(ui);
+    } else if (code >= 33 && code <= 126) {
+        ui->kbd_key_x = (int16_t)h.x;
+        ui->kbd_key_y = (int16_t)h.y;
+        ui->kbd_key_w = (int16_t)h.w;
+        ui->kbd_key_h = (int16_t)h.h;
+        ui->kbd_key_code = code;
+        ui->kbd_flash_ms = VKB_FLASH_MS;
+    } else {
+        mp_vibe_kbd_clear_press(ui);
+    }
+    if (ctx && ctx->owner) ctx->owner->dirty = true;
+    if (out_submit_action) *out_submit_action = act;
+    return true;
 }
 
 int mp_vibe_kbd_tap(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int y,
                     size_t max_len, bool secret_mask, bool key_only, bool submit_ready)
 {
-    size_t n = strlen(ui->draft);
-    char c = 0;
-    if (y >= 120 && y < 172 && x >= 390 && secret_mask) {
-        ui->reveal = !ui->reveal;
-    } else if (y >= 184 && y < 376 && x >= 10 && x < 470) {
-        c = key_at(ui->keyboard, (x - 10) / 46, (y - 184) / 64);
-        if (c == ' ' || (key_only && !strchr("abcdefghijklmnopqrstuvwxyz0123456789_", c))) return 0;
-    } else if (y >= 380 && y < 448 && x >= 20 && x < 460) {
-        if (x < 110) ui->keyboard = key_only ? (ui->keyboard == 0 ? 2 : 0) : (ui->keyboard + 1) % 4;
-        else if (x < 227) c = key_only ? '_' : ' ';
-        else if (x < 315) {
-            if (n) {
-                do --n; while (n && ((unsigned char)ui->draft[n] & 0xc0) == 0x80);
-                memset(ui->draft + n, 0, sizeof(ui->draft) - n);
-            }
-        } else {
-            mp_shell_feedback(ctx);
-            return submit_ready ? 1 : -1;
-        }
-    } else {
-        return 0;
+    int act = 0;
+    if (mp_vibe_kbd_pointer(ctx, ui, true, false, x, y, max_len, secret_mask, key_only, submit_ready, NULL)) {
+        (void)mp_vibe_kbd_pointer(ctx, ui, false, false, x, y, max_len, secret_mask, key_only, submit_ready, &act);
     }
-    if (c && n < max_len && n + 1u < sizeof(ui->draft)) {
-        ui->draft[n] = c;
-        ui->draft[n + 1] = 0;
-    }
-    mp_shell_feedback(ctx);
-    return 0;
+    return act;
 }
 
 static void draw_editor(mp_canvas_t *fb, const mp_settings_ui_t *ui, bool en)
@@ -246,21 +552,19 @@ static void draw_editor(mp_canvas_t *fb, const mp_settings_ui_t *ui, bool en)
     char hint[62];
     snprintf(hint, sizeof(hint), "%s   %u/%u", key ? "a-z   0-9   _" : ui->key,
              (unsigned)strlen(ui->draft), key ? 15u : 256u);
-    mp_vibe_kbd_render(fb, ui, en, hint,
+    mp_vibe_kbd_render(fb, ui,
+                       key ? (en ? "Key name" : "输入字段名") : (en ? "Enter value" : "输入字段值"),
+                       hint,
                        key ? NULL : (en ? "All IDEAs can read" : "所有 IDEA 可读"),
                        MP_C_ORANGE,
-                       ui->editor == NEW_KEY ? (en ? "Next" : "下一步") : (en ? "Save" : "保存"),
+                       "GO",
                        *ui->draft != '\0',
                        !key && mp_vibe_secret(ui->key), key);
 }
 
-static void edit_key(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int y)
+static void edit_submit(mp_ctx_t *ctx, mp_settings_ui_t *ui, int action)
 {
     bool key = ui->editor == NEW_KEY || ui->editor == CHANGE_KEY;
-    int action = mp_vibe_kbd_tap(ctx, ui, x, y,
-                                 (key ? MP_SHARED_KEY : MP_SHARED_VALUE) - 1u,
-                                 !key && mp_vibe_secret(ui->key), key,
-                                 ui->draft[0] != '\0');
     if (action != 1) return;
     if (key && !mp_vibe_user_key(ui->draft)) {
         notify(ctx, "请使用其他字段名", "Reserved or invalid key");
@@ -279,6 +583,31 @@ static void edit_key(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int y)
         mp_shared_submit(ctx, ui, ui->editor == CHANGE_KEY ? MP_VIBE_RENAME :
                          ui->editor == NEW_VALUE ? MP_VIBE_ADD : MP_VIBE_EDIT, ui->draft);
     }
+}
+
+bool mp_shared_pointer(mp_ctx_t *ctx, mp_settings_ui_t *ui, bool down, bool moved, int x, int y)
+{
+    if (!ui || ui->page != MP_SET_PAGE_EDIT || ui->waiting) return false;
+    bool key = ui->editor == NEW_KEY || ui->editor == CHANGE_KEY;
+    int act = 0;
+    if (!mp_vibe_kbd_pointer(ctx, ui, down, moved, x, y,
+                             (key ? MP_SHARED_KEY : MP_SHARED_VALUE) - 1u,
+                             !key && mp_vibe_secret(ui->key), key,
+                             ui->draft[0] != '\0', &act)) {
+        return false;
+    }
+    if (!down) edit_submit(ctx, ui, act);
+    return true;
+}
+
+static void edit_key(mp_ctx_t *ctx, mp_settings_ui_t *ui, int x, int y)
+{
+    bool key = ui->editor == NEW_KEY || ui->editor == CHANGE_KEY;
+    int action = mp_vibe_kbd_tap(ctx, ui, x, y,
+                                 (key ? MP_SHARED_KEY : MP_SHARED_VALUE) - 1u,
+                                 !key && mp_vibe_secret(ui->key), key,
+                                 ui->draft[0] != '\0');
+    edit_submit(ctx, ui, action);
 }
 
 void mp_shared_render(mp_ctx_t *ctx, const mp_settings_ui_t *ui, mp_canvas_t *fb)

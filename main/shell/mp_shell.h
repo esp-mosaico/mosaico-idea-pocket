@@ -85,6 +85,10 @@ typedef struct {
     uint8_t  return_page, editor, keyboard, topic;
     int16_t  return_scroll;
     bool     reveal, waiting, info_loaded;
+    int16_t  kbd_key_x, kbd_key_y, kbd_key_w, kbd_key_h;
+    uint8_t  kbd_key_code;  /* 0=none, 32..126=char, 1=shift, 2=mode, 3=eye, 8=bksp, 13=submit */
+    bool     kbd_down;
+    uint16_t kbd_flash_ms;  /* brief pop-release hold so quick taps visibly zoom */
     mp_vibe_op_t pending;
     mp_vibe_info_t info;
     char key[MP_SHARED_KEY], draft[MP_SHARED_VALUE];
@@ -99,6 +103,10 @@ typedef struct {
     uint32_t wifi_scan_gen;
     bool     wifi_joining;
     bool     wifi_failed;
+    uint8_t  wifi_sort_mode;     /* 0=A-Z (Vibe default), 1=Signal (RSSI desc) */
+    bool     wifi_forget_prompt; /* Vibe Mode forget confirmation dialog open */
+    char     wifi_forget_ssid[33];
+    uint32_t wifi_rem_sig;       /* detects async promote/forget pool updates */
     uint32_t wifi_join_seq;
     char     wifi_target_ssid[33];
     uint8_t  tz_last_state;

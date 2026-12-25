@@ -112,9 +112,14 @@ uint32_t mp_hw_wifi_scan_generation(void);
 size_t mp_hw_wifi_scan_copy(mp_ctx_t *ctx, char ssids[][33], int8_t rssis[], bool secured[], size_t cap);
 size_t mp_hw_wifi_scan_copy_rich(mp_ctx_t *ctx, mp_wifi_ap_rich_t *out, size_t cap, uint32_t *out_seq);
 bool mp_hw_wifi_is_remembered(const char *ssid);
+#define MP_WIFI_REMEMBERED_MAX 4u
+
 /* 0 = accepted, -1 = invalid ssid/password, -2 = busy/unavailable */
 int mp_hw_wifi_connect(const char *ssid, const char *password);
 bool mp_hw_wifi_forget(void);
+bool mp_hw_wifi_forget_ssid(const char *ssid);
+bool mp_hw_wifi_promote_ssid(const char *ssid);
+size_t mp_hw_wifi_remembered_copy(char out_ssids[][33], size_t cap);
 /* status: 0=none, 1=connected, 2=connected_unsaved, 3=failed, 4=busy */
 bool mp_hw_wifi_change_snapshot(uint32_t *out_seq, uint8_t *out_status);
 #ifndef ESP_PLATFORM
@@ -122,6 +127,7 @@ void mp_sim_wifi_reset(void);
 void mp_sim_wifi_set_scan(const char ssids[][33], const int8_t rssis[],
                           const bool secured[], size_t count);
 void mp_sim_wifi_set_remembered(const char *ssid);
+void mp_sim_wifi_add_remembered(const char *ssid);
 void mp_sim_wifi_complete_connect(uint8_t status);
 void mp_sim_wifi_last_connect(char ssid_out[33], char pass_out[65], unsigned *count_out);
 unsigned mp_sim_wifi_forget_count(void);

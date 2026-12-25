@@ -4,14 +4,19 @@
 #define LOG_LOCAL_LEVEL ESP_LOG_INFO
 #endif
 #include "mp_mcp_tools.h"
+#include "mp_components.h"
 #include "mp_audio.h"
 #include "mp_bg.h"
 #include "mp_dsp.h"
 #include "mp_hw_bridge.h"
+#include "mp_netease_net.h"
 #include "mp_camera_vision.h"
 #include "mp_store.h"
 #include "mp_theme.h"
 #include "mp_shell.h"
+#ifdef ESP_PLATFORM
+#include "mosaico_voice.h"
+#endif
 #include <stdatomic.h>
 
 #include <ctype.h>
@@ -68,20 +73,27 @@ static const arg_spec_t k_args_vision[] = {
     {"question", ARG_STRING, true, 0, 0, 0, ""},
 };
 
+static const arg_spec_t k_args_music[] = {
+    {"query", ARG_STRING, false, 0, 0, 0, ""},
+    {"action", ARG_STRING, false, 0, 0, 0, "play"},
+};
+
 static const tool_spec_t k_tools[MP_MCP_TOOL_COUNT] = {
     {"pocket.list_apps", "分页查应用。问当前角色名字或让机甲做动作，先传app=current获取robot、local和context_id。", k_args_list, 2},
     {"pocket.open_app", "按名称或ID打开应用，可指定tab。返回动作和context_id。", k_args_open, 2},
     {"pocket.go_home", "返回主屏并暂停游戏。", NULL, 0},
     {"pocket.get_status", "查询当前应用、可用操作、电量、传感器和后台任务。查鱼缸进度、查盆栽进度时调用，按progress回答数量、下一尾所需粒数或花名与收集进度。行情页返回屏幕报价。", NULL, 0},
-    {"pocket.app_action", "执行应用动作。可直接camera/capture保存照片、light/light_on补光、"
+    {"pocket.app_action", "执行应用动作。可直接radio/play|stop听电台、camera/capture拍照、light/light_on补光、"
         "focus/start_pomodoro专注、noise/play_noise白噪音、lucky/dice掷骰、ir/power遥控。"
         "星轨(Orbit)挥手、踢腿、转头等先list_apps(current)，传app=supercar、local中的动作和最新context_id。"
         "其他动作先list_apps。value为分钟、亮度、数量或BPM，extra为抽号上限，option为模式/音名/设备，"
-        "text为问题或表达式。当前页动作需context_id。", k_args_action, 7},
+        "text为歌名、问题或表达式。当前页动作需context_id。", k_args_action, 7},
     {"query_stock", "问股票、股价、行情、涨跌或指数时优先调用。没有点名或问这只时，code传current读取当前屏幕，"
         "不必打开应用。也可传A股六位代码、名称、拼音或指数名。按返回的标的、行情时间、价格和涨跌幅回答，"
         "缓存须说明，缺失勿猜。", k_args_stock, 1},
     {"self.camera.take_photo", "用户明确要求识图或看镜头时调用一次，传原问题，保留帧编号，不保存照片，不重试。", k_args_vision, 1},
+    {"self.music.play_song", "明确点歌、放歌、听音乐、私人FM或控制本机网易云播放时立即调用（勿用云端search_music）。"
+        "query填完整歌名或歌手歌名，action为play/fm/pause/resume/next/prev/stop/like/status。", k_args_music, 2},
 };
 
 static atomic_uint s_context = 1;
@@ -392,11 +404,16 @@ static void describe(mp_ctx_t *ctx, const mp_app_desc_t *d, int tab, mp_mcp_repl
         tab = route >= MP_STOCK_DETAIL_TAB ? MP_STOCK_DETAIL_TAB : route;
     }
     out->context_id = current ? mp_mcp_context_id() : 0;
+    const char *direct_str = (d->id == MP_ID_NETEASE)
+        ? "play,fm,next,prev,pause,resume,stop,like,status,qr"
+        : (d->id == MP_ID_RADIO)
+        ? "play,stop,next,prev,category,status"
+        : (a->direct ? a->direct : "");
     snprintf(out->json, sizeof(out->json),
         "{\"%s\":\"%s\",\"name\":\"%s\",\"tab\":%d,\"context_id\":%lu,"
         "\"direct\":\"%s\",\"local\":\"%s\"%s}",
         key, d->slug, d->name_zh, tab, (unsigned long)out->context_id,
-        a->direct ? a->direct : "", current && a->local ? a->local : "",
+        direct_str, current && a->local ? a->local : "",
         current && d->id == MP_APP_STREAK ?
             ",\"select\":\"0乐鑫,1上证,2深成,3创业板,4科创50,5标普500,6纳指,7道指\"" : "");
     if (current && d->id == MP_APP_STREAK) append_market(ctx, out);
@@ -467,8 +484,29 @@ static bool resolve_action(mp_ctx_t *ctx, mp_mcp_cmd_t *c, mp_mcp_reply_t *r)
             if (!p) continue;
             if (ci_eq(c->app, p->slug) || ci_eq(c->app, p->name_zh)) { d = p; break; }
         }
+        if (!d) {
+            mp_app_id_t aid;
+            uint8_t atab;
+            if (mp_app_resolve_alias(c->app, &aid, &atab)) d = mp_app_get(aid);
+        }
     }
     if (!d) { reject(r, "unknown_app"); return false; }
+    if (d->id == MP_ID_NETEASE) {
+        if (ci_eq(c->action, "search") || ci_eq(c->action, "play_song") || ci_eq(c->action, "play_music")) {
+            snprintf(c->action, sizeof(c->action), "play");
+        } else if (ci_eq(c->action, "unpause") || ci_eq(c->action, "continue")) {
+            snprintf(c->action, sizeof(c->action), "resume");
+        }
+        if (contains("status,play,fm,next,prev,pause,resume,toggle,stop,like,qr", c->action)) {
+            c->tool = MP_MCP_TOOL_NETEASE_CONTROL;
+            return true;
+        }
+    }
+    if (d->id == MP_ID_RADIO &&
+        contains("status,play,stop,next,prev,category", c->action)) {
+        c->tool = MP_MCP_TOOL_RADIO_CONTROL;
+        return true;
+    }
     const actions_t *a = &actions[d->id];
     bool local = contains(a->local, c->action);
     if ((local || implicit || c->context_id) && (!c->context_id || d != foreground(ctx))) {
@@ -519,6 +557,16 @@ static bool resolve_action(mp_ctx_t *ctx, mp_mcp_cmd_t *c, mp_mcp_reply_t *r)
         snprintf(c->action, sizeof(c->action), "flash");
     }
     return true;
+}
+
+static void mcp_release_voice_for_audio(const mp_mcp_reply_t *out)
+{
+    if (!out || !out->ok || strstr(out->json, "\"error\"") != NULL) return;
+#ifdef ESP_PLATFORM
+    /* End the hands-free voice session once XiaoZhi's confirmation TTS drains
+     * instead of arming the 10s silent follow-up window that holds audio focus. */
+    mosaico_voice_request_session_end();
+#endif
 }
 
 void mp_mcp_execute_on_owner(mp_ctx_t *ctx, const mp_mcp_cmd_t *cmd, mp_mcp_reply_t *out)
@@ -606,6 +654,7 @@ void mp_mcp_execute_on_owner(mp_ctx_t *ctx, const mp_mcp_cmd_t *cmd, mp_mcp_repl
                                (mp_noise_kind_t)ctx->store->noise_layer_b, ctx->store->noise_mix_b, 1.0f);
             if (ctx->open_app) ctx->open_app(ctx, MP_APP_NOISE, 0);
             snprintf(out->json, sizeof(out->json), "{\"noise\":\"playing\",\"minutes\":%d}", mins);
+            mcp_release_voice_for_audio(out);
         } else if (ci_eq(cmd->action, "stop_noise")) {
             mp_bg_noise_stop(ctx->bg);
             mp_audio_set_noise(ctx->audio, false, MP_NOISE_RAIN, 0, MP_NOISE_PINK, 0, 0.0f);
@@ -626,6 +675,7 @@ void mp_mcp_execute_on_owner(mp_ctx_t *ctx, const mp_mcp_cmd_t *cmd, mp_mcp_repl
                    (ci_eq(cmd->action, "resume_noise") && ctx->bg->noise_paused)) {
             mp_bg_noise_toggle(ctx->bg);
             snprintf(out->json, sizeof(out->json), "{\"noise_playing\":%s}", ctx->bg->noise_playing ? "true" : "false");
+            if (ctx->bg->noise_playing) mcp_release_voice_for_audio(out);
         } else reject(out, "unsupported_action");
         break;
     }
@@ -854,6 +904,57 @@ void mp_mcp_execute_on_owner(mp_ctx_t *ctx, const mp_mcp_cmd_t *cmd, mp_mcp_repl
         break;
     }
 
+    case MP_MCP_TOOL_PLAY_MUSIC:
+    case MP_MCP_TOOL_NETEASE_CONTROL: {
+        const mp_app_desc_t *nd = mp_app_get(MP_ID_NETEASE);
+        if (!nd || !nd->on_mcp_cmd) { reject(out, "action_unavailable"); break; }
+        bool online = ctx->sensors && ctx->sensors->wifi_online;
+        mp_netease_net_init(ctx->audio);
+        mp_netease_net_set_online(online);
+        const char *act = cmd->action[0] ? cmd->action : "play";
+        if (ci_eq(act, "search") || ci_eq(act, "play_song") || ci_eq(act, "play_music")) act = "play";
+        else if (ci_eq(act, "unpause") || ci_eq(act, "continue")) act = "resume";
+        const char *q = cmd->arg_str2[0] ? cmd->arg_str2 : cmd->arg_str;
+        bool open_ui = ci_eq(act, "play") || ci_eq(act, "fm") || ci_eq(act, "qr");
+        if (open_ui && foreground(ctx) != nd) {
+            if (ctx->owner) mp_shell_resume_app(ctx->owner, MP_ID_NETEASE);
+            else if (ctx->open_app) ctx->open_app(ctx, MP_ID_NETEASE, 0u);
+        }
+        void *nstate = (ctx->owner && ctx->owner->view == MP_SHELL_APP && ctx->owner->active_desc == nd)
+            ? ctx->owner->app_arena : NULL;
+        if (!nd->on_mcp_cmd(ctx, nstate, act, cmd->arg_int, q, out->json, sizeof(out->json))) {
+            reject(out, "action_unavailable");
+        } else {
+            if (ctx->owner) ctx->owner->dirty = true;
+            if (contains("play,fm,resume,next,prev", act)) {
+                mcp_release_voice_for_audio(out);
+            }
+        }
+        break;
+    }
+
+    case MP_MCP_TOOL_RADIO_CONTROL: {
+        const mp_app_desc_t *rd = mp_app_get(MP_ID_RADIO);
+        if (!rd || !rd->on_mcp_cmd) { reject(out, "action_unavailable"); break; }
+        bool open_ui = ci_eq(cmd->action, "play") || ci_eq(cmd->action, "category");
+        if (open_ui && foreground(ctx) != rd) {
+            if (ctx->owner) mp_shell_resume_app(ctx->owner, MP_ID_RADIO);
+            else if (ctx->open_app) ctx->open_app(ctx, MP_ID_RADIO, 0u);
+        }
+        void *rstate = (ctx->owner && ctx->owner->view == MP_SHELL_APP && ctx->owner->active_desc == rd)
+            ? ctx->owner->app_arena : NULL;
+        const char *q = cmd->arg_str2[0] ? cmd->arg_str2 : cmd->arg_str;
+        if (!rd->on_mcp_cmd(ctx, rstate, cmd->action, cmd->arg_int, q, out->json, sizeof(out->json))) {
+            reject(out, "action_unavailable");
+        } else {
+            if (ctx->owner) ctx->owner->dirty = true;
+            if (contains("play,next,prev", cmd->action)) {
+                mcp_release_voice_for_audio(out);
+            }
+        }
+        break;
+    }
+
     case MP_MCP_TOOL_QUERY_STOCK: {
         const mp_app_desc_t *d = foreground(ctx);
         void *state = d && d->id == MP_APP_STREAK ? ctx->owner->app_arena : NULL;
@@ -1068,7 +1169,7 @@ static esp_err_t dispatch_sync(const mp_mcp_cmd_t *cmd, esp_mcp_tool_result_t *r
                  reply.stock.pending, (unsigned)strlen(reply.json));
     }
     if (cmd->tool == MP_MCP_TOOL_GET_STATUS || cmd->tool == MP_MCP_TOOL_LIST_APPS ||
-        cmd->tool == MP_MCP_TOOL_APP_ACTION) {
+        cmd->tool == MP_MCP_TOOL_APP_ACTION || cmd->tool == MP_MCP_TOOL_PLAY_MUSIC) {
         ESP_LOGI("mp_mcp","%s ok=%d care=%d bytes=%u",mp_mcp_tool_name(cmd->tool),
                  reply.ok, strstr(reply.json,"\"progress\"") != NULL, (unsigned)strlen(reply.json));
     }
@@ -1375,8 +1476,17 @@ static esp_err_t cb_stock(const esp_mcp_property_list_t *p, esp_mcp_tool_result_
     return dispatch_sync(&c, r);
 }
 
+static esp_err_t cb_play_music(const esp_mcp_property_list_t *p, esp_mcp_tool_result_t *r)
+{
+    mp_mcp_cmd_t c = {.tool = MP_MCP_TOOL_PLAY_MUSIC};
+    copy_prop_str(p, "query", c.arg_str2, sizeof(c.arg_str2));
+    copy_prop_str(p, "action", c.action, sizeof(c.action));
+    if (!c.action[0]) snprintf(c.action, sizeof(c.action), "play");
+    return dispatch_sync(&c, r);
+}
+
 static const esp_mcp_tool_callback_ex_t k_cbs[MP_MCP_TOOL_COUNT] = {
-    cb_list_apps, cb_open_app, cb_go_home, cb_status, NULL, cb_stock, NULL,
+    cb_list_apps, cb_open_app, cb_go_home, cb_status, NULL, cb_stock, NULL, cb_play_music,
 };
 
 esp_err_t mp_mcp_register_tools(struct esp_mcp_s *engine, void *user_context)

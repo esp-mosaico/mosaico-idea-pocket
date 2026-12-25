@@ -86,7 +86,8 @@ static void test_endpoint(void)
     char short_url[] = "http://test.invalid";
     assert(!mp_vision_https(short_url, sizeof short_url));
     const char *bad[] = {"", "http://", "http:///v", "http://a:80/v", "https://user@host/",
-                         "http://a\\b/", "ftp://a/v", "https://a\r\nx"};
+                         "http://a\\b/", "ftp://a/v", "https://a\r\nx",
+                         "https://LOCALHOST/v", "https://Box.LOCAL/v", "https://100.64.0.1/v"};
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
         strcpy(url, bad[i]);
         assert(!mp_vision_https(url, sizeof url));

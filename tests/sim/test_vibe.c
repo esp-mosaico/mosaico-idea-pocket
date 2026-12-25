@@ -3,6 +3,7 @@
 #include "mp_hw_bridge.h"
 #include "mp_shell.h"
 #include "mp_storage_nand.h"
+#include "mp_theme.h"
 #include "mp_vibe_icons.h"
 #include "mp_ui.h"
 #include <assert.h>
@@ -341,11 +342,12 @@ static void metadata(mp_shell_t *sh)
     advance(sh, 20);
     tap(sh, 240, 165);
     assert(ui->page == MP_SET_PAGE_EDIT);
-    tap(sh, 37, 211);
-    tap(sh, 390, 420);
+    /* Vibe keyboard: 'q' at (33, 250), 'w' at (79, 250), GO at (430, 427) */
+    tap(sh, 33, 250);
+    tap(sh, 430, 427);
     assert(!strcmp(ui->key, "q"));
-    tap(sh, 75, 212);
-    tap(sh, 390, 419);
+    tap(sh, 79, 250);
+    tap(sh, 430, 427);
     advance(sh, 20);
     assert(ui->page == MP_SET_PAGE_SHARED && ui->info.count == 1);
     for (int i = 1; i < MP_SHARED_MAX; ++i) {
@@ -425,8 +427,9 @@ static void wifi_vibe_flow(mp_shell_t *sh)
     sh->sensors.wifi_state = 0;
     sh->sensors.wifi_ssid[0] = '\0';
 
-    const char aps[3][33] = {"OfficeSecure", "CafeOpen", "VibeSaved"};
-    const int8_t rssis[3] = {-40, -55, -62};
+    /* Unsaved ZebraStrong (-30 dBm) vs AlphaOpen (-55 dBm) tests A-Z vs Signal sort! */
+    const char aps[3][33] = {"ZebraStrong", "AlphaOpen", "VibeSaved"};
+    const int8_t rssis[3] = {-30, -55, -62};
     const bool sec[3] = {true, false, true};
     mp_sim_wifi_set_scan(aps, rssis, sec, 3u);
     mp_sim_wifi_set_remembered("VibeSaved");
@@ -434,18 +437,20 @@ static void wifi_vibe_flow(mp_shell_t *sh)
     mp_shell_open_settings(sh, MP_SET_PAGE_WIFI);
     assert(sh->settings_ui.page == MP_SET_PAGE_WIFI);
     assert(sh->settings_ui.wifi_scanning);
+    assert(sh->settings_ui.wifi_sort_mode == 0u); /* Vibe default: Saved + A-Z */
     advance(sh, 350);
-    /* Scan generation was bumped on scan_start; force another scan result bump. */
     mp_sim_wifi_set_scan(aps, rssis, sec, 3u);
     advance(sh, 50);
     assert(!sh->settings_ui.wifi_scanning);
 
-    /* Sorted order: row 0 = VibeSaved (remembered), row 1 = OfficeSecure (-40), row 2 = CafeOpen (-55).
-     * Row y on screen = VM_VIEW_TOP (96) + VM_WIFI_LIST_TOP (134) + idx * 72 = 230 + idx * 72. */
-    /* 1. Tap remembered VibeSaved (row 0, y=260) -> joins immediately with 0 extra screens! */
+    /* Offline with 1 saved network -> Saved section shown:
+     * saved_list_top = 134 (row 0 at screen y = 96+134..290),
+     * nearby_section_y = 134 + 68 + 10 = 212 (screen y = 308),
+     * nearby_list_top = 242 (screen y = 338 + idx*72). */
+    /* 1. Tap Saved row 0 "VibeSaved" (screen y=260) -> joins immediately with 0 extra screens! */
     char got_ssid[33] = {0}, got_pass[65] = {0};
     unsigned cnt = 0u;
-    tap(sh, 240, 260);
+    tap(sh, 200, 260);
     assert(sh->settings_ui.page == MP_SET_PAGE_WIFI);
     assert(sh->settings_ui.wifi_joining && strcmp(sh->settings_ui.wifi_target_ssid, "VibeSaved") == 0);
     mp_sim_wifi_last_connect(got_ssid, got_pass, &cnt);
@@ -454,48 +459,159 @@ static void wifi_vibe_flow(mp_shell_t *sh)
     advance(sh, 30);
     assert(!sh->settings_ui.wifi_joining && !sh->settings_ui.wifi_failed);
 
-    /* 2. Tap open AP CafeOpen (row 2, y=404) -> joins immediately with 0 extra screens! */
-    tap(sh, 240, 404);
+    /* 2. Now connected to the ONLY saved network "VibeSaved" -> Saved section collapses,
+     * nearby_section_y = 104 (screen y = 200), nearby_list_top = 134 (screen y = 230 + idx*72).
+     * In Mode 0 (A-Z): row 0 = AlphaOpen (-55), row 1 = ZebraStrong (-30)! */
+    sh->sensors.wifi_online = true;
+    snprintf(sh->sensors.wifi_ssid, sizeof(sh->sensors.wifi_ssid), "VibeSaved");
+
+    /* Tap row 0 (screen y=260) in A-Z mode -> AlphaOpen (open AP) joins immediately! */
+    tap(sh, 240, 260);
     assert(sh->settings_ui.page == MP_SET_PAGE_WIFI);
-    assert(sh->settings_ui.wifi_joining && strcmp(sh->settings_ui.wifi_target_ssid, "CafeOpen") == 0);
+    assert(sh->settings_ui.wifi_joining && strcmp(sh->settings_ui.wifi_target_ssid, "AlphaOpen") == 0);
+    /* While actively joining AlphaOpen, top status card Trash must NOT open Forget modal for VibeSaved! */
+    tap(sh, 426, 138);
+    assert(!sh->settings_ui.wifi_forget_prompt);
     mp_sim_wifi_last_connect(got_ssid, got_pass, &cnt);
-    assert(cnt == 2u && strcmp(got_ssid, "CafeOpen") == 0 && got_pass[0] == '\0');
+    assert(cnt == 2u && strcmp(got_ssid, "AlphaOpen") == 0 && got_pass[0] == '\0');
     mp_sim_wifi_complete_connect(3u); /* FAILED */
     advance(sh, 30);
     assert(!sh->settings_ui.wifi_joining && sh->settings_ui.wifi_failed);
 
-    /* 3. Tap secured OfficeSecure (row 1, y=332) -> opens inline Vibe password page directly! */
-    tap(sh, 240, 332);
+    /* 2b. Tap Sort pill (x=390, screen y=206) -> switches to Mode 1 (Signal)!
+     * Now row 0 = ZebraStrong (-30 dBm, secured) ahead of AlphaOpen (-55 dBm)! */
+    tap(sh, 390, 206);
+    assert(sh->settings_ui.wifi_sort_mode == 1u);
+
+    /* 3. Tap row 0 (ZebraStrong, secured, screen y=260) -> opens inline Vibe password page! */
+    tap(sh, 240, 260);
     assert(sh->settings_ui.page == MP_SET_PAGE_WIFI_PWD);
-    assert(strcmp(sh->settings_ui.wifi_target_ssid, "OfficeSecure") == 0);
+    assert(strcmp(sh->settings_ui.wifi_target_ssid, "ZebraStrong") == 0);
     assert(sh->settings_ui.draft[0] == '\0');
 
-    /* Type "qwertyui" (8 chars from row 0 cols 0..7: x = 12 + col*46 + 21, y = 212) */
+    /* 3a. Press-hold on 'q' (33, 250) -> magnified 62x72 cream-white bubble renders above Row 0! */
+    drag(sh, true, 33, 250, 0);
+    assert(sh->settings_ui.kbd_down && sh->settings_ui.kbd_key_code == 'q');
+    uint16_t *fb_px = calloc(480u * 480u, sizeof(uint16_t));
+    assert(fb_px);
+    mp_canvas_t fb;
+    mp_canvas_init(&fb, fb_px, 480, 480);
+    mp_settings_render(&sh->ctx, &sh->settings_ui, &fb);
+    int bubble_white = 0, bubble_ink = 0;
+    for (int py = 152; py < 212; ++py) {
+        for (int px = 10; px < 60; ++px) {
+            uint16_t c = fb_px[py * 480 + px];
+            if (c == MP_C_TEXT) bubble_white++;
+            if (c == MP_C_BG) bubble_ink++;
+        }
+    }
+    assert(bubble_white > 1000 && bubble_ink > 40);
+    free(fb_px);
+
+    /* Slide-to-correct from 'q' to 'w' (79, 250) and release -> commits 'w' + 90ms pop flash! */
+    drag(sh, true, 79, 250, 0);
+    assert(sh->settings_ui.kbd_down && sh->settings_ui.kbd_key_code == 'w');
+    drag(sh, false, 79, 250, 0);
+    assert(!sh->settings_ui.kbd_down && sh->settings_ui.kbd_flash_ms > 0);
+    assert(strcmp(sh->settings_ui.draft, "w") == 0);
+    advance(sh, 100);
+    assert(sh->settings_ui.kbd_flash_ms == 0 && sh->settings_ui.kbd_key_code == 0);
+
+    /* Drag off keyboard cancels cleanly without typing */
+    drag(sh, true, 33, 250, 0);
+    drag(sh, true, 33, 175, 0);
+    drag(sh, false, 33, 175, 0);
+    assert(strcmp(sh->settings_ui.draft, "w") == 0);
+
+    /* Shift toggle (42, 368) -> UPPER, staggered Row 1 'A' (56, 309), Shift back -> lower */
+    tap(sh, 42, 368);
+    assert(sh->settings_ui.keyboard == 1);
+    tap(sh, 56, 309);
+    assert(strcmp(sh->settings_ui.draft, "wA") == 0);
+    tap(sh, 42, 368);
+    assert(sh->settings_ui.keyboard == 0);
+
+    /* Mode '123' (50, 427) -> sym, '#+=' (42, 368) -> sym2, Row 1 '_' (56, 309), 'ABC' -> lower */
+    tap(sh, 50, 427);
+    assert(sh->settings_ui.keyboard == 2);
+    tap(sh, 42, 368);
+    assert(sh->settings_ui.keyboard == 3);
+    tap(sh, 56, 309);
+    assert(strcmp(sh->settings_ui.draft, "wA_") == 0);
+    tap(sh, 50, 427);
+    assert(sh->settings_ui.keyboard == 0);
+
+    /* Backspace (438, 368) deletes last 3 chars cleanly */
+    tap(sh, 438, 368);
+    tap(sh, 438, 368);
+    tap(sh, 438, 368);
+    assert(sh->settings_ui.draft[0] == '\0');
+
+    /* Type "qwertyui" (8 chars) -> Eye reveal -> Orange GO submit -> promotes ZebraStrong to #1! */
     for (int col = 0; col < 8; ++col) {
-        tap(sh, 33 + col * 46, 212);
+        tap(sh, 33 + col * 46, 250);
     }
     assert(strcmp(sh->settings_ui.draft, "qwertyui") == 0);
-    /* Eye icon toggles reveal */
     assert(!sh->settings_ui.reveal);
-    tap(sh, 425, 146);
+    tap(sh, 428, 128);
     assert(sh->settings_ui.reveal);
-    /* Tap Join button (x=389, y=414) -> submits, wipes draft, returns straight to MP_SET_PAGE_WIFI */
-    tap(sh, 389, 414);
+    tap(sh, 430, 427);
     assert(sh->settings_ui.page == MP_SET_PAGE_WIFI);
     assert(sh->settings_ui.draft[0] == '\0');
-    assert(sh->settings_ui.wifi_joining && strcmp(sh->settings_ui.wifi_target_ssid, "OfficeSecure") == 0);
+    assert(!sh->settings_ui.kbd_down && sh->settings_ui.kbd_flash_ms == 0);
+    assert(sh->settings_ui.wifi_joining && strcmp(sh->settings_ui.wifi_target_ssid, "ZebraStrong") == 0);
     mp_sim_wifi_last_connect(got_ssid, got_pass, &cnt);
-    assert(cnt == 3u && strcmp(got_ssid, "OfficeSecure") == 0 && strcmp(got_pass, "qwertyui") == 0);
+    assert(cnt == 3u && strcmp(got_ssid, "ZebraStrong") == 0 && strcmp(got_pass, "qwertyui") == 0);
     mp_sim_wifi_complete_connect(1u);
     advance(sh, 30);
     assert(!sh->settings_ui.wifi_joining && !sh->settings_ui.wifi_failed);
 
-    /* 4. Forget button (when connected) clears saved Wi-Fi cleanly */
-    sh->sensors.wifi_online = true;
-    snprintf(sh->sensors.wifi_ssid, sizeof(sh->sensors.wifi_ssid), "OfficeSecure");
-    /* Now OfficeSecure is skipped from nearby list -> 2 nearby APs -> y_btn = 134 + 2*72 + 8 = 286 -> screen y = 96 + 286 + 28 = 410 */
-    tap(sh, 355, 410);
+    /* 4. Multi-Wi-Fi pool now has 2 saved ("ZebraStrong", "VibeSaved"); add a 3rd ("HomeAP")!
+     * Connected "ZebraStrong" is ONLY in the top status card (zero duplication below!).
+     * "Other Saved" shows ONLY row 0 (#2 VibeSaved, screen y=260) and row 1 (#3 HomeAP, screen y=328). */
+    snprintf(sh->sensors.wifi_ssid, sizeof(sh->sensors.wifi_ssid), "ZebraStrong");
+    mp_sim_wifi_add_remembered("HomeAP");
+    char rem[MP_WIFI_REMEMBERED_MAX][33] = {{0}};
+    assert(mp_hw_wifi_remembered_copy(rem, MP_WIFI_REMEMBERED_MAX) == 3u);
+    assert(!strcmp(rem[0], "ZebraStrong") && !strcmp(rem[1], "VibeSaved") && !strcmp(rem[2], "HomeAP"));
+
+    /* Promote #3 "HomeAP" (row 1: screen y = 96 + 134 + 68 + 30 = 328, ↑ button x = 371) */
+    tap(sh, 371, 328);
+    assert(mp_hw_wifi_remembered_copy(rem, MP_WIFI_REMEMBERED_MAX) == 3u);
+    assert(!strcmp(rem[0], "HomeAP") && !strcmp(rem[1], "ZebraStrong") && !strcmp(rem[2], "VibeSaved"));
+
+    /* Tap Trash on inactive #3 "VibeSaved" (now row 1 at screen y=328, x=427) -> Vibe Forget modal! */
+    tap(sh, 427, 328);
+    assert(sh->settings_ui.wifi_forget_prompt && strcmp(sh->settings_ui.wifi_forget_ssid, "VibeSaved") == 0);
+    /* Tap Cancel (140, 314) -> modal closes without forgetting */
+    tap(sh, 140, 314);
+    assert(!sh->settings_ui.wifi_forget_prompt);
+    assert(mp_sim_wifi_forget_count() == 0u);
+    assert(mp_hw_wifi_remembered_copy(rem, MP_WIFI_REMEMBERED_MAX) == 3u);
+
+    /* Tap Trash on inactive "VibeSaved" again -> tap Forget (338, 314) -> removes ONLY "VibeSaved"! */
+    tap(sh, 427, 328);
+    assert(sh->settings_ui.wifi_forget_prompt);
+    tap(sh, 338, 314);
+    assert(!sh->settings_ui.wifi_forget_prompt);
     assert(mp_sim_wifi_forget_count() == 1u);
+    assert(mp_hw_wifi_remembered_copy(rem, MP_WIFI_REMEMBERED_MAX) == 2u);
+    assert(!strcmp(rem[0], "HomeAP") && !strcmp(rem[1], "ZebraStrong"));
+
+    /* 4b. Active "ZebraStrong" is currently #2 -> tap inline ↑ on top status card (370, 138) to promote it back to #1! */
+    tap(sh, 370, 138);
+    assert(mp_hw_wifi_remembered_copy(rem, MP_WIFI_REMEMBERED_MAX) == 2u);
+    assert(!strcmp(rem[0], "ZebraStrong") && !strcmp(rem[1], "HomeAP"));
+
+    /* 5. Tap inline Trash on top connected status card (x=426, screen y=138) -> Forget modal -> Forget active! */
+    tap(sh, 426, 138);
+    assert(sh->settings_ui.wifi_forget_prompt && strcmp(sh->settings_ui.wifi_forget_ssid, "ZebraStrong") == 0);
+    tap(sh, 338, 314);
+    assert(!sh->settings_ui.wifi_forget_prompt);
+    assert(mp_sim_wifi_forget_count() == 2u);
+    /* "HomeAP" stays preserved in the multi-Wi-Fi pool! */
+    assert(mp_hw_wifi_remembered_copy(rem, MP_WIFI_REMEMBERED_MAX) == 1u);
+    assert(!strcmp(rem[0], "HomeAP"));
 
     mp_shell_close_settings(sh);
     mp_sim_wifi_reset();

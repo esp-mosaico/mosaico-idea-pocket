@@ -37,6 +37,7 @@ typedef enum {
     MP_MCP_TOOL_APP_ACTION,
     MP_MCP_TOOL_QUERY_STOCK,
     MP_MCP_TOOL_CAMERA_VISION,
+    MP_MCP_TOOL_PLAY_MUSIC,
     MP_MCP_TOOL_COUNT,
     /* Internal commands only. Never registered with the transport. */
     MP_MCP_TOOL_FOCUS_CONTROL,
@@ -44,7 +45,9 @@ typedef enum {
     MP_MCP_TOOL_LIGHT_CONTROL,
     MP_MCP_TOOL_LUCKY_DRAW,
     MP_MCP_TOOL_CAMERA_CONTROL,
-    MP_MCP_TOOL_IR_REMOTE
+    MP_MCP_TOOL_IR_REMOTE,
+    MP_MCP_TOOL_NETEASE_CONTROL,
+    MP_MCP_TOOL_RADIO_CONTROL
 } mp_mcp_tool_id_t;
 
 typedef struct {

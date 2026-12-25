@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -13,6 +14,7 @@
 #include "esp_xiaozhi_camera.h"
 #include "esp_xiaozhi_chat.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "mp_jpeg_enc.h"
 #include "mp_mcp_tools.h"
@@ -90,7 +92,8 @@ uint32_t mp_vision_stage(const uint16_t *pixels, int w, int h, bool mirror, bool
     if (session) {
         mp_vision_frame_t *frame = mp_vision_bind_local(id, session);
         if (!frame) return 0;
-        if (xTaskCreate(vision_worker, "mp_vision", 12288, frame, 4, NULL) != pdPASS) {
+        if (xTaskCreateWithCaps(vision_worker, "mp_vision", 12288, frame, 4, NULL,
+                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
             mp_vision_finish(frame, MP_VISION_ERR, NULL);
             return 0;
         }
@@ -193,8 +196,8 @@ static bool is_private_or_local_host(const char *host, size_t n)
     size_t hlen = 0u;
     while (hlen < n && host[hlen] != ':') ++hlen;
     if (!hlen) return true;
-    if ((hlen == 9u && strncmp(host, "localhost", 9u) == 0) ||
-        (hlen > 6u && strncmp(host + hlen - 6u, ".local", 6u) == 0)) {
+    if ((hlen == 9u && strncasecmp(host, "localhost", 9u) == 0) ||
+        (hlen > 6u && strncasecmp(host + hlen - 6u, ".local", 6u) == 0)) {
         return true;
     }
     unsigned oct[4] = {0};
@@ -215,6 +218,7 @@ static bool is_private_or_local_host(const char *host, size_t n)
     }
     if (!all_ipv4) return false;
     return oct[0] == 0u || oct[0] == 10u || oct[0] == 127u ||
+           (oct[0] == 100u && oct[1] >= 64u && oct[1] <= 127u) ||
            (oct[0] == 169u && oct[1] == 254u) ||
            (oct[0] == 172u && oct[1] >= 16u && oct[1] <= 31u) ||
            (oct[0] == 192u && oct[1] == 168u);
@@ -335,6 +339,6 @@ static void vision_worker(void *arg)
     bool delivered = mp_vision_finish(f, status, text);
     ESP_LOGI("mp_mcp", "Vision local done=%d delivered=%d reply_bytes=%u",
              status == MP_VISION_DONE, delivered, (unsigned)strlen(text));
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 #endif

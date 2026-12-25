@@ -864,12 +864,13 @@ bool mp_hw_xiaozhi_retry_binding(void)
 }
 
 static struct {
-    char ssids[12][33];
-    int8_t rssis[12];
-    bool secured[12];
+    char ssids[16][33];
+    int8_t rssis[16];
+    bool secured[16];
     size_t count;
     uint32_t scan_gen;
-    char remembered[33];
+    char remembered[MP_WIFI_REMEMBERED_MAX][33];
+    size_t remembered_count;
     char last_ssid[33];
     char last_pass[65];
     unsigned connect_count;
@@ -877,6 +878,34 @@ static struct {
     uint32_t change_seq;
     uint8_t change_status;
 } s_sim_wifi;
+
+static int sim_wifi_find_remembered(const char *ssid)
+{
+    if (!ssid || !ssid[0]) return -1;
+    for (size_t i = 0u; i < s_sim_wifi.remembered_count && i < MP_WIFI_REMEMBERED_MAX; ++i) {
+        if (strcmp(s_sim_wifi.remembered[i], ssid) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static void sim_wifi_promote_internal(const char *ssid)
+{
+    if (!ssid || !ssid[0]) return;
+    char copy[33];
+    snprintf(copy, sizeof(copy), "%s", ssid);
+    int idx = sim_wifi_find_remembered(copy);
+    size_t last = idx >= 0 ? (size_t)idx
+                : (s_sim_wifi.remembered_count < MP_WIFI_REMEMBERED_MAX
+                       ? s_sim_wifi.remembered_count
+                       : MP_WIFI_REMEMBERED_MAX - 1u);
+    for (size_t i = last; i > 0u; --i) {
+        memcpy(s_sim_wifi.remembered[i], s_sim_wifi.remembered[i - 1u], 33u);
+    }
+    memcpy(s_sim_wifi.remembered[0], copy, 33u);
+    if (idx < 0 && s_sim_wifi.remembered_count < MP_WIFI_REMEMBERED_MAX) {
+        s_sim_wifi.remembered_count++;
+    }
+}
 
 void mp_sim_wifi_reset(void)
 {
@@ -886,7 +915,7 @@ void mp_sim_wifi_reset(void)
 void mp_sim_wifi_set_scan(const char ssids[][33], const int8_t rssis[],
                           const bool secured[], size_t count)
 {
-    if (count > 12u) count = 12u;
+    if (count > 16u) count = 16u;
     s_sim_wifi.count = count;
     for (size_t i = 0u; i < count; ++i) {
         memcpy(s_sim_wifi.ssids[i], ssids[i], 33u);
@@ -899,12 +928,24 @@ void mp_sim_wifi_set_scan(const char ssids[][33], const int8_t rssis[],
 
 void mp_sim_wifi_set_remembered(const char *ssid)
 {
-    if (!ssid) s_sim_wifi.remembered[0] = '\0';
-    else snprintf(s_sim_wifi.remembered, sizeof(s_sim_wifi.remembered), "%s", ssid);
+    memset(s_sim_wifi.remembered, 0, sizeof(s_sim_wifi.remembered));
+    s_sim_wifi.remembered_count = 0u;
+    if (ssid && ssid[0]) sim_wifi_promote_internal(ssid);
+}
+
+void mp_sim_wifi_add_remembered(const char *ssid)
+{
+    if (!ssid || !ssid[0]) return;
+    if (sim_wifi_find_remembered(ssid) >= 0) return;
+    if (s_sim_wifi.remembered_count >= MP_WIFI_REMEMBERED_MAX) return;
+    snprintf(s_sim_wifi.remembered[s_sim_wifi.remembered_count++], 33u, "%s", ssid);
 }
 
 void mp_sim_wifi_complete_connect(uint8_t status)
 {
+    if (status == 1u && s_sim_wifi.last_ssid[0]) {
+        sim_wifi_promote_internal(s_sim_wifi.last_ssid);
+    }
     s_sim_wifi.change_status = status;
     s_sim_wifi.change_seq++;
 }
@@ -947,8 +988,17 @@ size_t mp_hw_wifi_scan_copy(mp_ctx_t *ctx, char ssids[][33], int8_t rssis[], boo
 
 bool mp_hw_wifi_is_remembered(const char *ssid)
 {
-    return ssid && ssid[0] && s_sim_wifi.remembered[0] &&
-           strcmp(ssid, s_sim_wifi.remembered) == 0;
+    return sim_wifi_find_remembered(ssid) >= 0;
+}
+
+size_t mp_hw_wifi_remembered_copy(char out_ssids[][33], size_t cap)
+{
+    if (!out_ssids || cap == 0u) return 0u;
+    size_t n = s_sim_wifi.remembered_count < cap ? s_sim_wifi.remembered_count : cap;
+    for (size_t i = 0u; i < n; ++i) {
+        memcpy(out_ssids[i], s_sim_wifi.remembered[i], 33u);
+    }
+    return n;
 }
 
 int mp_hw_wifi_connect(const char *ssid, const char *password)
@@ -962,10 +1012,35 @@ int mp_hw_wifi_connect(const char *ssid, const char *password)
     return 0;
 }
 
+bool mp_hw_wifi_forget_ssid(const char *ssid)
+{
+    if (!ssid || !ssid[0]) {
+        if (s_sim_wifi.remembered_count > 0u) {
+            return mp_hw_wifi_forget_ssid(s_sim_wifi.remembered[0]);
+        }
+        s_sim_wifi.forget_count++;
+        return true;
+    }
+    int idx = sim_wifi_find_remembered(ssid);
+    if (idx >= 0) {
+        for (size_t i = (size_t)idx; i + 1u < s_sim_wifi.remembered_count; ++i) {
+            memcpy(s_sim_wifi.remembered[i], s_sim_wifi.remembered[i + 1u], 33u);
+        }
+        memset(s_sim_wifi.remembered[--s_sim_wifi.remembered_count], 0, 33u);
+    }
+    s_sim_wifi.forget_count++;
+    return true;
+}
+
 bool mp_hw_wifi_forget(void)
 {
-    s_sim_wifi.remembered[0] = '\0';
-    s_sim_wifi.forget_count++;
+    return mp_hw_wifi_forget_ssid(NULL);
+}
+
+bool mp_hw_wifi_promote_ssid(const char *ssid)
+{
+    if (sim_wifi_find_remembered(ssid) < 0) return false;
+    sim_wifi_promote_internal(ssid);
     return true;
 }
 

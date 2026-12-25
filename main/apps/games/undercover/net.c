@@ -31,7 +31,13 @@ static void w_unlock(void) { pthread_mutex_unlock(&s_wmtx); }
 static void copy_str(char *dst, size_t cap, const char *src)
 {
     if (!dst || !cap) return;
-    snprintf(dst, cap, "%s", src ? src : "");
+    if (!src) { dst[0] = '\0'; return; }
+    size_t n = strnlen(src, cap - 1u);
+    if (n == cap - 1u && src[n] != '\0') {
+        while (n > 0u && ((unsigned char)src[n] & 0xc0u) == 0x80u) --n;
+    }
+    if (n) memcpy(dst, src, n);
+    dst[n] = '\0';
 }
 
 /* ── ESP-NOW Pocket-to-Pocket transport ─────────────────────────────────── */
@@ -448,7 +454,7 @@ static esp_err_t wh_state(httpd_req_t *req)
         mp_json_escape(emw, sizeof(emw), mw);
         mp_json_escape(ecw, sizeof(ecw), g->phase == UC_PH_RESULT ? cw : "");
         mp_json_escape(esw, sizeof(esw), g->phase == UC_PH_RESULT ? sw : "");
-        size_t pos = (size_t)snprintf(
+        int w = snprintf(
             buf, 1536u,
             "{\"rev\":%u,\"room\":%u,\"phase\":%u,\"round\":%u,\"spk\":%u,"
             "\"tie\":%u,\"win\":%u,\"me\":%d,\"voted\":%s,\"word\":\"%s\","
@@ -458,17 +464,21 @@ static esp_err_t wh_state(httpd_req_t *req)
             (unsigned)g->winner, me,
             (me >= 0 && g->p[me].vote_target >= 0) ? "true" : "false",
             emw, ecw, esw);
-        for (uint8_t i = 0u; i < g->count && pos + 80u < 1536u; ++i) {
+        size_t pos = (w > 0 && (size_t)w < 1536u) ? (size_t)w : 0u;
+        for (uint8_t i = 0u; pos > 0u && i < g->count && pos + 80u < 1536u; ++i) {
             char enick[48];
             mp_json_escape(enick, sizeof(enick), g->p[i].nick);
-            pos += (size_t)snprintf(buf + pos, 1536u - pos,
-                                    "%s{\"n\":\"%s\",\"a\":%s,\"v\":%s,\"r\":%u}",
-                                    i ? "," : "", enick,
-                                    g->p[i].alive ? "true" : "false",
-                                    g->p[i].vote_target >= 0 ? "true" : "false",
-                                    g->phase == UC_PH_RESULT ? (unsigned)g->p[i].role : 0u);
+            int pw = snprintf(buf + pos, 1536u - pos,
+                              "%s{\"n\":\"%s\",\"a\":%s,\"v\":%s,\"r\":%u}",
+                              i ? "," : "", enick,
+                              g->p[i].alive ? "true" : "false",
+                              g->p[i].vote_target >= 0 ? "true" : "false",
+                              g->phase == UC_PH_RESULT ? (unsigned)g->p[i].role : 0u);
+            if (pw <= 0 || pos + (size_t)pw >= 1536u - 4u) break;
+            pos += (size_t)pw;
         }
-        snprintf(buf + pos, 1536u - pos, "]}");
+        if (pos > 0u && pos + 3u <= 1536u) snprintf(buf + pos, 1536u - pos, "]}");
+        else copy_str(buf, 1536u, "{}");
     }
     w_unlock();
     esp_err_t err = ESP_OK;

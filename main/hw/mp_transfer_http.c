@@ -423,8 +423,8 @@ static bool authorized_ex(httpd_req_t *req, bool *out_keep_alive)
     /* HttpOnly session cookie is accepted for safe GET reads only (never POST/DELETE). */
     if (host_ok && s_key[0] && req->method == HTTP_GET) {
         size_t clen = httpd_req_get_hdr_value_len(req, "Cookie");
-        if (clen > 0u && clen < 512u) {
-            char cookie_hdr[512];
+        if (clen > 0u && clen < 1024u) {
+            char cookie_hdr[1024];
             if (httpd_req_get_hdr_value_str(req, "Cookie", cookie_hdr, sizeof(cookie_hdr)) == ESP_OK &&
                 mp_http_extract_cookie(cookie_hdr, "mp_sess", supplied, sizeof(supplied)) &&
                 key_matches(supplied, strlen(supplied))) {
@@ -980,8 +980,14 @@ bool mp_transfer_http_start_custom(bool prefer_hotspot, const mp_portal_app_t *a
     mp_transfer_http_stop();
     if (prefer_hotspot) {
         mosaico_board_network_session_ap_t sess = MOSAICO_BOARD_NETWORK_SESSION_AP_INVALID;
-        if (mosaico_board_network_session_ap_open(&sess) != ESP_OK ||
-            sess == MOSAICO_BOARD_NETWORK_SESSION_AP_INVALID) return false;
+        esp_err_t ap_err = ESP_FAIL;
+        for (int tries = 0; tries < 10; ++tries) {
+            ap_err = mosaico_board_network_session_ap_open(&sess);
+            if (ap_err == ESP_OK && sess != MOSAICO_BOARD_NETWORK_SESSION_AP_INVALID) break;
+            if (ap_err != ESP_ERR_INVALID_STATE) break;
+            vTaskDelay(pdMS_TO_TICKS(40));
+        }
+        if (ap_err != ESP_OK || sess == MOSAICO_BOARD_NETWORK_SESSION_AP_INVALID) return false;
         s_ap_session = sess;
         s_ap_requested = true;
     }
@@ -999,7 +1005,7 @@ bool mp_transfer_http_start_custom(bool prefer_hotspot, const mp_portal_app_t *a
     cfg.max_req_hdr_len = 2048;
     cfg.task_priority = 4u;
     cfg.core_id = 0;
-    cfg.max_open_sockets = app->multi_client ? 6u : 4u;
+    cfg.max_open_sockets = 4u;
     cfg.max_uri_handlers = (uint16_t)(app->max_routes + (prefer_hotspot ? 2u : 0u));
     cfg.lru_purge_enable = true;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
@@ -1069,7 +1075,11 @@ bool mp_transfer_http_read_body(void *httpd_req, void *dst, size_t max_len, size
 {
     httpd_req_t *req = (httpd_req_t *)httpd_req;
     if (out_len) *out_len = 0u;
-    if (!req || !dst || req->content_len > max_len) return false;
+    if (!req || !dst) return false;
+    if (req->content_len > max_len) {
+        (void)drain_req_body(req, 64u * 1024u);
+        return false;
+    }
     if (req->content_len == 0u) return true;
     upload_rx_t rx = { .req = req, .consumed = 0u };
     if (!receive_upload(&rx, dst, req->content_len)) return false;

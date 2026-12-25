@@ -2673,6 +2673,37 @@ bool mp_hw_wifi_forget(void)
 #endif
 }
 
+bool mp_hw_wifi_forget_ssid(const char *ssid)
+{
+#ifdef ESP_PLATFORM
+    return mosaico_board_network_forget_ssid(ssid) == ESP_OK;
+#else
+    (void)ssid;
+    return false;
+#endif
+}
+
+bool mp_hw_wifi_promote_ssid(const char *ssid)
+{
+#ifdef ESP_PLATFORM
+    return mosaico_board_network_promote_ssid(ssid) == ESP_OK;
+#else
+    (void)ssid;
+    return false;
+#endif
+}
+
+size_t mp_hw_wifi_remembered_copy(char out_ssids[][33], size_t cap)
+{
+#ifdef ESP_PLATFORM
+    return mosaico_board_network_remembered_copy(out_ssids, cap);
+#else
+    (void)out_ssids;
+    (void)cap;
+    return 0u;
+#endif
+}
+
 bool mp_hw_wifi_change_snapshot(uint32_t *out_seq, uint8_t *out_status)
 {
 #ifdef ESP_PLATFORM
@@ -2692,8 +2723,8 @@ size_t mp_hw_wifi_scan_copy(mp_ctx_t *ctx, char ssids[][33], int8_t rssis[], boo
     (void)ctx;
     if (!ssids || !rssis || !secured || cap == 0u) return 0u;
 #ifdef ESP_PLATFORM
-    mosaico_board_wifi_ap_t aps[12];
-    size_t want = cap < 12u ? cap : 12u;
+    mosaico_board_wifi_ap_t aps[16];
+    size_t want = cap < 16u ? cap : 16u;
     size_t n = mosaico_board_network_scan_copy(aps, want);
     for (size_t i = 0u; i < n; ++i) {
         memcpy(ssids[i], aps[i].ssid, 32u);

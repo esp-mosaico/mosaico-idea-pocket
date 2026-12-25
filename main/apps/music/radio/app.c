@@ -83,14 +83,14 @@ static void switch_tab(mp_ctx_t *ctx, radio_state_t *st, radio_tab_t next)
     if (ctx) mp_shell_feedback(ctx);
 }
 
-static void sync_selected_to_playing(radio_state_t *st)
+static void sync_selected_to_playing(radio_state_t *st, bool snap_dial)
 {
     if (!st->snap.playing_url[0]) return;
     for (uint8_t i = 0u; i < st->snap.count; ++i) {
         if (strcmp(st->snap.stations[i].url, st->snap.playing_url) == 0) {
             st->list_sub = 0u;
             st->selected_idx = (int)i;
-            st->dial_pos = (float)i;
+            if (snap_dial) st->dial_pos = (float)i;
             return;
         }
     }
@@ -98,7 +98,7 @@ static void sync_selected_to_playing(radio_state_t *st)
         if (strcmp(st->favs[i].url, st->snap.playing_url) == 0) {
             st->list_sub = 1u;
             st->selected_idx = (int)i;
-            st->dial_pos = (float)i;
+            if (snap_dial) st->dial_pos = (float)i;
             return;
         }
     }
@@ -192,7 +192,7 @@ static void radio_enter(mp_ctx_t *ctx, void *state, uint8_t tab)
         radio_service_request_fetch(ctx, &st->prefs, false);
         mp_radio_net_snapshot(&st->snap);
     }
-    sync_selected_to_playing(st);
+    sync_selected_to_playing(st, true);
     (void)radio_assets_ensure(&st->assets);
 }
 
@@ -213,11 +213,21 @@ static void on_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
     st->anim_phase += (float)dt * 0.004f;
     if (st->anim_phase >= 62.83185f) st->anim_phase -= 62.83185f;
 
+    char prev_url[192];
+    snprintf(prev_url, sizeof(prev_url), "%s", st->snap.playing_url);
     mp_radio_net_snapshot(&st->snap);
+    if (!st->dragging && st->snap.playing_url[0] &&
+        strcmp(prev_url, st->snap.playing_url) != 0) {
+        sync_selected_to_playing(st, false);
+    }
     uint8_t cnt = 0u;
     (void)current_list(st, &cnt);
     if (cnt > 0u && st->selected_idx >= (int)cnt) st->selected_idx = 0;
     if (cnt == 0u) st->selected_idx = 0;
+    if (st->pending_autoplay && cnt > 0u) {
+        st->pending_autoplay = false;
+        play_selected(ctx, st);
+    }
 
     if (!st->dragging) {
         float target = (cnt > 0u) ? (float)mp_clampi(st->selected_idx, 0, (int)cnt - 1) : 0.0f;

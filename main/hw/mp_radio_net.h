@@ -89,8 +89,13 @@ void mp_radio_net_snapshot(mp_radio_snapshot_t *out);
 
 /* Pure-C helpers exposed for host unit tests. */
 bool mp_radio_url_allowed(const char *url);
+bool mp_radio_content_type_supported(const char *content_type);
 size_t mp_radio_parse_catalog(const char *json, size_t len,
                               mp_radio_station_t *out, size_t cap);
+size_t mp_radio_fill_fallback(uint8_t cat, mp_radio_station_t *out, size_t cap);
+size_t mp_radio_build_candidates(const mp_radio_station_t *primary,
+                                 const mp_radio_station_t *catalog, size_t cat_count,
+                                 mp_radio_station_t *out, size_t max_cand);
 size_t mp_radio_skip_id3v2(const uint8_t *buf, size_t len);
 const char *mp_radio_cat_name(uint8_t cat, bool en);
 unsigned mp_radio_preset_city_count(void);

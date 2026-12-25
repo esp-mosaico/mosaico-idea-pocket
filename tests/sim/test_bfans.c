@@ -37,6 +37,9 @@ static void test_responses(void)
                         "\"following\":25,\"follower\":62327,\"fans_effect\":null}}";
     uint64_t n = 0;
     assert(mp_fans_parse(stats, 200, uid, &n) == MP_FANS_LIVE && n == 62327);
+    uint64_t nf = 0;
+    const char *stats_float = "{\"code\":0,\"rate\":1.25,\"exp\":2e3,\"data\":{\"mid\":538078399,\"follower\":62328}}";
+    assert(mp_fans_parse(stats_float, 200, uid, &nf) == MP_FANS_LIVE && nf == 62328);
     assert(mp_fans_parse(stats, 200, mp_fans_presets[1], &n) == MP_FANS_INVALID && n == 62327);
     assert(mp_fans_parse("{\"data\":{\"follower\":47852,\"mid\":3493296718482287},\"code\":0}",
                          200, mp_fans_presets[1], &n) == MP_FANS_LIVE && n == 47852);

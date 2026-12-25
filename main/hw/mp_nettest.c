@@ -115,137 +115,158 @@ static bool probe_head(const char *url, uint16_t *out_ms)
 
 static void nt_worker(void *arg)
 {
-    unsigned gen = (unsigned)(uintptr_t)arg;
-    uint8_t preset = 0u;
-    NT_LOCK();
-    preset = s_snap.preset;
-    NT_UNLOCK();
-    if (preset >= mp_nettest_preset_count()) preset = 0u;
-
-    /* 1. Reachability & RTT probes */
-    uint32_t rtt_sum = 0u, rtt_cnt = 0u;
-    for (unsigned i = 0u; i < MP_NT_PROBES && atomic_load(&s_gen) == gen; ++i) {
-        uint16_t ms = 0u;
-        bool ok = probe_head(k_probe_defs[i].url, &ms);
-        if (ok) { rtt_sum += ms; rtt_cnt++; }
-        NT_LOCK();
-        if (atomic_load(&s_gen) == gen) {
-            s_snap.probes[i].ok = ok;
-            s_snap.probes[i].rtt_ms = ok ? ms : 0u;
-            if (rtt_cnt) s_snap.rtt_ms = (uint16_t)(rtt_sum / rtt_cnt);
-            s_snap.progress_pct = (uint8_t)(10u + (i + 1u) * 10u);
-        }
-        NT_UNLOCK();
-    }
-
-    /* 2. HTTP download throughput (up to 2 MiB or 6 s) */
+    (void)arg;
     uint8_t *buf = mp_asset_alloc_psram(8192u);
-    if (buf && atomic_load(&s_gen) == gen) {
+    for (;;) {
+        unsigned gen = atomic_load(&s_gen);
+        uint8_t preset = 0u;
         NT_LOCK();
-        s_snap.state = MP_NT_DOWNLOAD;
-        s_snap.sample_count = 0u;
+        preset = s_snap.preset;
+        bool should_run = (s_snap.state == MP_NT_PROBING);
         NT_UNLOCK();
-        esp_http_client_config_t cfg = {
-            .url = k_presets[preset].down_url,
-            .timeout_ms = 5000,
-            .max_redirection_count = 2,
-            .user_agent = "MosaicoPocket/1.2",
-            .crt_bundle_attach = esp_crt_bundle_attach,
-            .buffer_size = 8192,
-            .buffer_size_tx = 512,
-        };
-        esp_http_client_handle_t c = esp_http_client_init(&cfg);
-        if (c && esp_http_client_open(c, 0) == ESP_OK) {
-            (void)esp_http_client_fetch_headers(c);
-            int code = esp_http_client_get_status_code(c);
-            if (code >= 200 && code < 300) {
-                int64_t t0 = esp_timer_get_time(), last_s = t0;
-                uint64_t total = 0u;
-                while (atomic_load(&s_gen) == gen) {
-                    int r = esp_http_client_read(c, (char *)buf, 8192);
-                    if (r <= 0) break;
-                    total += (uint64_t)r;
+        if (!should_run) break;
+        if (preset >= mp_nettest_preset_count()) preset = 0u;
+
+        /* 1. Reachability & RTT probes */
+        uint32_t rtt_sum = 0u, rtt_cnt = 0u;
+        for (unsigned i = 0u; i < MP_NT_PROBES && atomic_load(&s_gen) == gen; ++i) {
+            uint16_t ms = 0u;
+            bool ok = probe_head(k_probe_defs[i].url, &ms);
+            if (ok) { rtt_sum += ms; rtt_cnt++; }
+            NT_LOCK();
+            if (atomic_load(&s_gen) == gen) {
+                s_snap.probes[i].ok = ok;
+                s_snap.probes[i].rtt_ms = ok ? ms : 0u;
+                if (rtt_cnt) s_snap.rtt_ms = (uint16_t)(rtt_sum / rtt_cnt);
+                s_snap.progress_pct = (uint8_t)(10u + (i + 1u) * 10u);
+            }
+            NT_UNLOCK();
+        }
+
+        /* 2. HTTP download throughput (up to 2 MiB or 6 s) */
+        if (buf && atomic_load(&s_gen) == gen) {
+            NT_LOCK();
+            if (atomic_load(&s_gen) == gen) {
+                s_snap.state = MP_NT_DOWNLOAD;
+                s_snap.sample_count = 0u;
+            }
+            NT_UNLOCK();
+            esp_http_client_config_t cfg = {
+                .url = k_presets[preset].down_url,
+                .timeout_ms = 5000,
+                .user_agent = "MosaicoPocket/1.2",
+                .crt_bundle_attach = esp_crt_bundle_attach,
+                .buffer_size = 8192,
+                .buffer_size_tx = 512,
+            };
+            esp_http_client_handle_t c = esp_http_client_init(&cfg);
+            if (c && esp_http_client_open(c, 0) == ESP_OK) {
+                (void)esp_http_client_fetch_headers(c);
+                int code = esp_http_client_get_status_code(c);
+                if (code >= 200 && code < 300) {
+                    int64_t t0 = esp_timer_get_time(), last_s = t0;
+                    uint64_t total = 0u;
+                    while (atomic_load(&s_gen) == gen) {
+                        int r = esp_http_client_read(c, (char *)buf, 8192);
+                        if (r <= 0) break;
+                        total += (uint64_t)r;
+                        int64_t now = esp_timer_get_time();
+                        uint64_t dt = (uint64_t)(now - t0);
+                        uint32_t kbps = mp_nettest_calc_kbps(total, dt);
+                        if (now - last_s >= 250000LL) {
+                            last_s = now;
+                            NT_LOCK();
+                            if (atomic_load(&s_gen) == gen) {
+                                s_snap.live_kbps = kbps;
+                                s_snap.down_kbps = kbps;
+                                if (s_snap.sample_count < MP_NT_SAMPLES_MAX) {
+                                    s_snap.samples[s_snap.sample_count++] = kbps;
+                                }
+                                uint32_t p = 40u + (uint32_t)((dt * 35ULL) / 6000000ULL);
+                                if (p > 75u) p = 75u;
+                                s_snap.progress_pct = (uint8_t)p;
+                            }
+                            NT_UNLOCK();
+                        }
+                        if (dt >= 6000000ULL || total >= 2097152ULL) break;
+                    }
+                    int64_t end = esp_timer_get_time();
+                    uint32_t final_k = mp_nettest_calc_kbps(total, (uint64_t)(end - t0));
+                    NT_LOCK();
+                    if (atomic_load(&s_gen) == gen) {
+                        s_snap.down_kbps = final_k;
+                        s_snap.live_kbps = final_k;
+                        s_snap.progress_pct = 75u;
+                    }
+                    NT_UNLOCK();
+                }
+                esp_http_client_close(c);
+            }
+            if (c) esp_http_client_cleanup(c);
+        }
+
+        /* 3. Optional HTTP upload throughput (up to 512 KiB or 5 s) */
+        if (buf && k_presets[preset].up_url && atomic_load(&s_gen) == gen) {
+            memset(buf, 0xA5, 8192u);
+            NT_LOCK();
+            if (atomic_load(&s_gen) == gen) {
+                s_snap.state = MP_NT_UPLOAD;
+                s_snap.up_supported = true;
+            }
+            NT_UNLOCK();
+            const int total_up = 512 * 1024;
+            esp_http_client_config_t cfg = {
+                .url = k_presets[preset].up_url,
+                .method = HTTP_METHOD_POST,
+                .timeout_ms = 5000,
+                .user_agent = "MosaicoPocket/1.2",
+                .crt_bundle_attach = esp_crt_bundle_attach,
+                .buffer_size = 2048,
+                .buffer_size_tx = 4096,
+            };
+            esp_http_client_handle_t c = esp_http_client_init(&cfg);
+            if (c && esp_http_client_open(c, total_up) == ESP_OK) {
+                int64_t t0 = esp_timer_get_time();
+                int sent = 0;
+                while (sent < total_up && atomic_load(&s_gen) == gen) {
+                    int chunk = total_up - sent;
+                    if (chunk > 8192) chunk = 8192;
+                    int w = esp_http_client_write(c, (const char *)buf, chunk);
+                    if (w <= 0) break;
+                    sent += w;
                     int64_t now = esp_timer_get_time();
                     uint64_t dt = (uint64_t)(now - t0);
-                    uint32_t kbps = mp_nettest_calc_kbps(total, dt);
-                    if (now - last_s >= 250000LL) {
-                        last_s = now;
-                        NT_LOCK();
-                        s_snap.live_kbps = kbps;
-                        s_snap.down_kbps = kbps;
-                        if (s_snap.sample_count < MP_NT_SAMPLES_MAX) {
-                            s_snap.samples[s_snap.sample_count++] = kbps;
-                        }
-                        uint32_t p = 40u + (uint32_t)((dt * 35ULL) / 6000000ULL);
-                        if (p > 75u) p = 75u;
-                        s_snap.progress_pct = (uint8_t)p;
-                        NT_UNLOCK();
+                    NT_LOCK();
+                    if (atomic_load(&s_gen) == gen) {
+                        s_snap.up_kbps = mp_nettest_calc_kbps((uint64_t)sent, dt);
+                        s_snap.live_kbps = s_snap.up_kbps;
+                        s_snap.progress_pct = (uint8_t)(75u + (uint32_t)((sent * 25) / total_up));
                     }
-                    if (dt >= 6000000ULL || total >= 2097152ULL) break;
+                    NT_UNLOCK();
+                    if (dt >= 5000000ULL) break;
                 }
-                int64_t end = esp_timer_get_time();
-                uint32_t final_k = mp_nettest_calc_kbps(total, (uint64_t)(end - t0));
-                NT_LOCK();
-                s_snap.down_kbps = final_k;
-                s_snap.live_kbps = final_k;
-                s_snap.progress_pct = 75u;
-                NT_UNLOCK();
+                if (sent == total_up && atomic_load(&s_gen) == gen) {
+                    (void)esp_http_client_fetch_headers(c);
+                }
+                esp_http_client_close(c);
             }
-            esp_http_client_close(c);
+            if (c) esp_http_client_cleanup(c);
         }
-        if (c) esp_http_client_cleanup(c);
-    }
 
-    /* 3. Optional HTTP upload throughput (up to 512 KiB or 5 s) */
-    if (buf && k_presets[preset].up_url && atomic_load(&s_gen) == gen) {
-        memset(buf, 0xA5, 8192u);
         NT_LOCK();
-        s_snap.state = MP_NT_UPLOAD;
-        s_snap.up_supported = true;
-        NT_UNLOCK();
-        const int total_up = 512 * 1024;
-        esp_http_client_config_t cfg = {
-            .url = k_presets[preset].up_url,
-            .method = HTTP_METHOD_POST,
-            .timeout_ms = 5000,
-            .user_agent = "MosaicoPocket/1.2",
-            .crt_bundle_attach = esp_crt_bundle_attach,
-            .buffer_size = 2048,
-            .buffer_size_tx = 4096,
-        };
-        esp_http_client_handle_t c = esp_http_client_init(&cfg);
-        if (c && esp_http_client_open(c, total_up) == ESP_OK) {
-            int64_t t0 = esp_timer_get_time();
-            int sent = 0;
-            while (sent < total_up && atomic_load(&s_gen) == gen) {
-                int chunk = total_up - sent;
-                if (chunk > 8192) chunk = 8192;
-                int w = esp_http_client_write(c, (const char *)buf, chunk);
-                if (w <= 0) break;
-                sent += w;
-                int64_t now = esp_timer_get_time();
-                uint64_t dt = (uint64_t)(now - t0);
-                NT_LOCK();
-                s_snap.up_kbps = mp_nettest_calc_kbps((uint64_t)sent, dt);
-                s_snap.live_kbps = s_snap.up_kbps;
-                s_snap.progress_pct = (uint8_t)(75u + (uint32_t)((sent * 25) / total_up));
-                NT_UNLOCK();
-                if (dt >= 5000000ULL) break;
-            }
-            (void)esp_http_client_fetch_headers(c);
-            esp_http_client_close(c);
+        if (atomic_load(&s_gen) != gen && s_snap.state == MP_NT_PROBING) {
+            NT_UNLOCK();
+            continue;
         }
-        if (c) esp_http_client_cleanup(c);
+        if (atomic_load(&s_gen) == gen) {
+            s_snap.state = (s_snap.down_kbps > 0u || rtt_cnt > 0u) ? MP_NT_DONE : MP_NT_ERROR;
+            s_snap.progress_pct = 100u;
+        }
+        atomic_store(&s_running, false);
+        NT_UNLOCK();
+        break;
     }
-
     mp_asset_free(buf);
-    NT_LOCK();
-    if (atomic_load(&s_gen) == gen) {
-        s_snap.state = (s_snap.down_kbps > 0u || rtt_cnt > 0u) ? MP_NT_DONE : MP_NT_ERROR;
-        s_snap.progress_pct = 100u;
-    }
-    NT_UNLOCK();
-    atomic_store(&s_running, false);
     vTaskDeleteWithCaps(NULL);
 }
 #endif
@@ -265,18 +286,21 @@ void mp_nettest_start(uint8_t preset, bool wifi_online)
     }
     s_snap.state = MP_NT_PROBING;
     s_snap.progress_pct = 5u;
-    NT_UNLOCK();
-
 #ifdef ESP_PLATFORM
-    if (!atomic_exchange(&s_running, true)) {
+    bool need_spawn = !atomic_exchange(&s_running, true);
+    NT_UNLOCK();
+    if (need_spawn) {
         if (xTaskCreatePinnedToCoreWithCaps(nt_worker, "mp_nettest", 8192u,
                                             (void *)(uintptr_t)gen, 3, NULL, 0,
                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+            NT_LOCK();
             atomic_store(&s_running, false);
-            NT_LOCK(); s_snap.state = MP_NT_ERROR; NT_UNLOCK();
+            s_snap.state = MP_NT_ERROR;
+            NT_UNLOCK();
         }
     }
 #else
+    NT_UNLOCK();
     (void)gen;
     if (getenv("MP_NET_OFFLINE_TEST")) {
         NT_LOCK(); s_snap.state = MP_NT_OFFLINE; NT_UNLOCK();

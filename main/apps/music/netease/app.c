@@ -26,14 +26,6 @@ static int list_max_scroll(const ncm_state_t *st)
     return max_s > 0 ? max_s : 0;
 }
 
-static int find_hot_chart_idx(const ncm_state_t *st)
-{
-    for (int i = 0; i < (int)st->playlist_count; ++i) {
-        if (st->playlists[i].is_chart) return i;
-    }
-    return st->playlist_count > 0u ? 0 : -1;
-}
-
 static uint32_t effective_now_ms(const mp_ctx_t *ctx, uint32_t ev_now_ms)
 {
     if (ctx && ctx->now_ms > ev_now_ms) return ctx->now_ms;
@@ -98,30 +90,13 @@ static void switch_tab(mp_ctx_t *ctx, ncm_state_t *st, ncm_tab_t next)
     if (ctx) mp_shell_feedback(ctx);
 }
 
-static void play_hot_chart(mp_ctx_t *ctx, ncm_state_t *st)
-{
-    bool online = ctx && ctx->sensors && ctx->sensors->wifi_online;
-    if (!online) {
-        if (ctx && ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Connect Wi-Fi first" : "请先连接 Wi-Fi");
-        return;
-    }
-    int chart_idx = find_hot_chart_idx(st);
-    if (chart_idx < 0) return;
-    if (st->track_count > 0u && st->snap.active_playlist == chart_idx) {
-        st->auto_play_on_load = false;
-        mp_netease_net_play_track(0);
-        ncm_service_sync_bg(ctx);
-    } else {
-        st->auto_play_on_load = true;
-        mp_netease_net_select_playlist(chart_idx);
-        refresh_local(st);
-    }
-    if (ctx) mp_shell_feedback(ctx);
-}
-
 static void play_or_toggle(mp_ctx_t *ctx, ncm_state_t *st)
 {
     bool online = ctx && ctx->sensors && ctx->sensors->wifi_online;
+    if (!st->snap.logged_in) {
+        switch_tab(ctx, st, NCM_TAB_LOGIN);
+        return;
+    }
     if (st->snap.play_state == MP_NCM_PLAYING || st->snap.play_state == MP_NCM_BUFFERING ||
         st->snap.play_state == MP_NCM_PAUSED) {
         st->auto_play_on_load = false;
@@ -134,19 +109,14 @@ static void play_or_toggle(mp_ctx_t *ctx, ncm_state_t *st)
         if (ctx && ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Connect Wi-Fi first" : "请先连接 Wi-Fi");
         return;
     }
+    st->auto_play_on_load = false;
     if (st->track_count > 0u) {
-        st->auto_play_on_load = false;
         mp_netease_net_play_track(st->snap.active_track >= 0 ? st->snap.active_track : 0);
-        ncm_service_sync_bg(ctx);
-        if (ctx) mp_shell_feedback(ctx);
-    } else if (st->snap.logged_in) {
-        st->auto_play_on_load = false;
-        mp_netease_net_play_fm();
-        ncm_service_sync_bg(ctx);
-        if (ctx) mp_shell_feedback(ctx);
     } else {
-        play_hot_chart(ctx, st);
+        mp_netease_net_play_fm();
     }
+    ncm_service_sync_bg(ctx);
+    if (ctx) mp_shell_feedback(ctx);
 }
 
 static void apply_volume_at_x(mp_ctx_t *ctx, ncm_state_t *st, int x, uint32_t now_ms, bool detent)
@@ -276,17 +246,20 @@ static void ncm_enter(mp_ctx_t *ctx, void *state, uint8_t initial_tab)
     mp_netease_net_set_online(online);
     refresh_local(st);
 
-    if (initial_tab <= (uint8_t)NCM_TAB_LOGIN) st->tab = (ncm_tab_t)initial_tab;
-    if (st->snap.play_state == MP_NCM_PLAYING || st->snap.play_state == MP_NCM_BUFFERING) {
-        st->arm_t = 1.0f;
-        st->disc_omega = 3.25f;
-    }
-    if (online && st->snap.logged_in) {
-        st->lists_requested = true;
-        mp_netease_net_refresh_playlists();
-    }
-    if (st->tab == NCM_TAB_LOGIN && !st->snap.logged_in) {
+    if (!st->snap.logged_in) {
+        /* Unauthenticated users go straight to QR login instead of an unplayable player. */
+        st->tab = NCM_TAB_LOGIN;
         mp_netease_net_qr_start();
+    } else {
+        if (initial_tab <= (uint8_t)NCM_TAB_LOGIN) st->tab = (ncm_tab_t)initial_tab;
+        if (st->snap.play_state == MP_NCM_PLAYING || st->snap.play_state == MP_NCM_BUFFERING) {
+            st->arm_t = 1.0f;
+            st->disc_omega = 3.25f;
+        }
+        if (online) {
+            st->lists_requested = true;
+            mp_netease_net_refresh_playlists();
+        }
     }
 }
 
@@ -361,12 +334,18 @@ static void ncm_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
         }
     }
 
+    if (online && !st->snap.logged_in && st->tab == NCM_TAB_LOGIN &&
+        (st->snap.qr_state == MP_NCM_QR_NONE ||
+         (st->snap.qr_state == MP_NCM_QR_ERROR && strstr(st->snap.status_msg, "Wi-Fi") != NULL))) {
+        mp_netease_net_qr_start();
+    }
     if (online && st->snap.logged_in && !st->lists_requested) {
         st->lists_requested = true;
         mp_netease_net_refresh_playlists();
     }
     if (!was_logged && st->snap.logged_in && st->tab == NCM_TAB_LOGIN) {
-        st->tab = NCM_TAB_LIST;
+        /* Land directly on Player after QR login so the user can start playing immediately. */
+        st->tab = NCM_TAB_PLAYER;
         st->list_tracks = false;
         st->scroll_y = 0;
         st->scroll_motion = (mp_scroll_t){0};
@@ -378,6 +357,10 @@ static void ncm_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
 static bool ncm_back(mp_ctx_t *ctx, void *state)
 {
     ncm_state_t *st = (ncm_state_t *)state;
+    if (st->tab == NCM_TAB_LOGIN && !st->snap.logged_in) {
+        /* Exit cleanly when logged out instead of bouncing back to an unplayable player. */
+        return false;
+    }
     if (st->tab == NCM_TAB_LIST && st->list_tracks) {
         st->list_tracks = false;
         st->scroll_y = 0;
@@ -411,6 +394,10 @@ static bool handle_tap(mp_ctx_t *ctx, ncm_state_t *st, int x, int y, uint32_t no
     if (st->tab == NCM_TAB_PLAYER) {
         switch (hit) {
         case NCM_HIT_HDR_PILL:
+            if (!st->snap.logged_in) {
+                switch_tab(ctx, st, NCM_TAB_LOGIN);
+                return true;
+            }
             st->list_tracks = false;
             switch_tab(ctx, st, NCM_TAB_LIST);
             return true;
@@ -461,6 +448,10 @@ static bool handle_tap(mp_ctx_t *ctx, ncm_state_t *st, int x, int y, uint32_t no
             switch_tab(ctx, st, NCM_TAB_LOGIN);
             return true;
         case NCM_HIT_PREV:
+            if (!st->snap.logged_in) {
+                switch_tab(ctx, st, NCM_TAB_LOGIN);
+                return true;
+            }
             st->auto_play_on_load = false;
             st->swipe_dx = 16.0f;
             mp_netease_net_prev();
@@ -471,6 +462,10 @@ static bool handle_tap(mp_ctx_t *ctx, ncm_state_t *st, int x, int y, uint32_t no
             play_or_toggle(ctx, st);
             return true;
         case NCM_HIT_NEXT:
+            if (!st->snap.logged_in) {
+                switch_tab(ctx, st, NCM_TAB_LOGIN);
+                return true;
+            }
             st->auto_play_on_load = false;
             st->swipe_dx = -16.0f;
             mp_netease_net_next();
@@ -478,6 +473,10 @@ static bool handle_tap(mp_ctx_t *ctx, ncm_state_t *st, int x, int y, uint32_t no
             if (ctx) mp_shell_feedback(ctx);
             return true;
         case NCM_HIT_LIST_BTN:
+            if (!st->snap.logged_in) {
+                switch_tab(ctx, st, NCM_TAB_LOGIN);
+                return true;
+            }
             st->list_tracks = false;
             switch_tab(ctx, st, NCM_TAB_LIST);
             return true;
@@ -564,6 +563,7 @@ static bool handle_tap(mp_ctx_t *ctx, ncm_state_t *st, int x, int y, uint32_t no
         st->auto_play_on_load = false;
         mp_netease_net_logout();
         if (ctx && ctx->bg) mp_bg_ncm_stop(ctx->bg);
+        mp_netease_net_qr_start();
         if (ctx) {
             mp_shell_feedback(ctx);
             if (ctx->toast) ctx->toast(ctx, ctx->lang_en ? "Signed out" : "已退出网易云账号");
@@ -672,6 +672,10 @@ static void ncm_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             return;
         }
         if (st->tab == NCM_TAB_PLAYER && st->drag_sy < NCM_VRAIL_Y0) {
+            if (!st->snap.logged_in) {
+                switch_tab(ctx, st, NCM_TAB_LOGIN);
+                return;
+            }
             bool is_left = (ev->type == MP_INP_SWIPE_LEFT);
             st->auto_play_on_load = false;
             st->swipe_dx = is_left ? -30.0f : 30.0f;

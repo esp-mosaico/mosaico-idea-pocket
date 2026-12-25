@@ -197,6 +197,8 @@ static bool by_code(const char *code, instrument_t *hit)
         else return false;
     }
     snprintf(hit->symbol, sizeof(hit->symbol), "%s%s", prefix, digits);
+    hit->index = (!strcmp(prefix, "sh") && !strncmp(digits, "000", 3)) ||
+                 (!strcmp(prefix, "sz") && !strncmp(digits, "399", 3));
     return true;
 }
 
@@ -218,7 +220,8 @@ static bool decode_name(const char *s, char *out, size_t cap)
             c = ((c & 15) << 12) | ((s[0] & 63) << 6) | (s[1] & 63);
             s += 2;
         }
-        if (c && c < 128 && (isalnum(c) || strchr(" *-.", (int)c))) {
+        if (c >= 0xff01u && c <= 0xff5eu) c -= 0xfee0u; /* fullwidth ASCII e.g. Ａ -> A, （） -> () */
+        if (c && c < 128 && (isalnum(c) || strchr(" *-().,&", (int)c))) {
             if (n + 1 >= cap) return false;
             out[n++] = (char)c;
         } else if (c >= 0x3400 && c <= 0x9fff && n + 3 < cap) {

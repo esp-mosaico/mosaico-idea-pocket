@@ -80,6 +80,7 @@ typedef struct {
     bool list_dragging;
     bool list_moved;
     bool list_did_drag;
+    bool pending_autoplay;
     int8_t pressed_id;
     int selected_idx;
     int dial_anchor_idx;

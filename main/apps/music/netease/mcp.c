@@ -32,18 +32,30 @@ bool ncm_mcp(mp_ctx_t *ctx, void *state, const char *action, int32_t p1,
             snprintf(reply, cap, "{\"ok\":false,\"error\":\"offline\"}");
             return true;
         }
+        mp_ncm_snapshot_t sp;
+        mp_netease_net_snapshot(&sp);
+        if (!sp.logged_in) {
+            if (st) st->tab = NCM_TAB_LOGIN;
+            mp_netease_net_qr_start();
+            snprintf(reply, cap, "{\"ok\":false,\"error\":\"login_required\",\"hint\":\"请先在屏幕扫码登录网易云账号\"}");
+            return true;
+        }
         if (p2 && p2[0]) {
             mp_netease_net_play_query(p2);
             if (st) st->tab = NCM_TAB_PLAYER;
+            ncm_service_sync_bg(ctx);
+            char eq[64];
+            mp_json_escape(eq, sizeof(eq), p2);
+            snprintf(reply, cap, "{\"ok\":true,\"action\":\"play\",\"query\":\"%s\"}", eq);
+            return true;
         } else {
-            mp_ncm_snapshot_t sp;
-            mp_netease_net_snapshot(&sp);
             if (sp.play_state == MP_NCM_PAUSED) mp_netease_net_set_paused(false);
             else if (sp.track_count > 0u) mp_netease_net_play_track(sp.active_track >= 0 ? sp.active_track : 0);
             else mp_netease_net_play_fm();
+            if (st) st->tab = NCM_TAB_PLAYER;
         }
         ncm_service_sync_bg(ctx);
-        snprintf(reply, cap, "{\"ok\":true}");
+        snprintf(reply, cap, "{\"ok\":true,\"action\":\"play\"}");
         return true;
     }
     if (strcmp(action, "fm") == 0) {
@@ -51,10 +63,18 @@ bool ncm_mcp(mp_ctx_t *ctx, void *state, const char *action, int32_t p1,
             snprintf(reply, cap, "{\"ok\":false,\"error\":\"offline\"}");
             return true;
         }
+        mp_ncm_snapshot_t sp;
+        mp_netease_net_snapshot(&sp);
+        if (!sp.logged_in) {
+            if (st) st->tab = NCM_TAB_LOGIN;
+            mp_netease_net_qr_start();
+            snprintf(reply, cap, "{\"ok\":false,\"error\":\"login_required\",\"hint\":\"请先在屏幕扫码登录网易云账号\"}");
+            return true;
+        }
         mp_netease_net_play_fm();
         if (st) st->tab = NCM_TAB_PLAYER;
         ncm_service_sync_bg(ctx);
-        snprintf(reply, cap, "{\"ok\":true}");
+        snprintf(reply, cap, "{\"ok\":true,\"action\":\"fm\"}");
         return true;
     }
     if (strcmp(action, "next") == 0) {
@@ -70,9 +90,24 @@ bool ncm_mcp(mp_ctx_t *ctx, void *state, const char *action, int32_t p1,
         return true;
     }
     if (strcmp(action, "pause") == 0) {
-        mp_netease_net_toggle_pause();
+        mp_netease_net_set_paused(true);
         ncm_service_sync_bg(ctx);
-        snprintf(reply, cap, "{\"ok\":true}");
+        snprintf(reply, cap, "{\"ok\":true,\"paused\":true}");
+        return true;
+    }
+    if (strcmp(action, "toggle") == 0) {
+        mp_ncm_snapshot_t sp;
+        mp_netease_net_snapshot(&sp);
+        bool resume = (sp.play_state == MP_NCM_PAUSED);
+        mp_netease_net_set_paused(!resume);
+        ncm_service_sync_bg(ctx);
+        snprintf(reply, cap, "{\"ok\":true,\"paused\":%s}", resume ? "false" : "true");
+        return true;
+    }
+    if (strcmp(action, "resume") == 0) {
+        mp_netease_net_set_paused(false);
+        ncm_service_sync_bg(ctx);
+        snprintf(reply, cap, "{\"ok\":true,\"paused\":false}");
         return true;
     }
     if (strcmp(action, "stop") == 0) {

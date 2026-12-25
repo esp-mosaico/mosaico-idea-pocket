@@ -58,10 +58,11 @@ bool mp_ncm_extract_cookie_key(const char *header, const char *key, char *out, s
     const size_t klen = strlen(key);
     const char *p = header;
     while ((p = strstr(p, key)) != NULL) {
-        if ((p == header || p[-1] == ' ' || p[-1] == '\t' || p[-1] == ';') && p[klen] == '=') {
+        if ((p == header || p[-1] == ' ' || p[-1] == '\t' || p[-1] == ';' || p[-1] == ',') && p[klen] == '=') {
             const char *v = p + klen + 1u;
-            const char *semi = strchr(v, ';');
-            const size_t len = semi ? (size_t)(semi - v) : strlen(v);
+            const char *end = v;
+            while (*end && *end != ';' && *end != ',') ++end;
+            const size_t len = (size_t)(end - v);
             if (!len || len >= cap) return false;
             for (size_t i = 0u; i < len; ++i) {
                 const unsigned char c = (unsigned char)v[i];

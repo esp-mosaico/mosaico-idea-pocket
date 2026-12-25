@@ -167,7 +167,10 @@ static void svc_tick(mp_ctx_t *ctx, bool visible)
                        snap.play_state == MP_RADIO_BUFFERING ||
                        snap.play_state == MP_RADIO_CONNECTING);
         bool paused = (snap.play_state == MP_RADIO_PAUSED);
-        if (active != ctx->bg->radio_playing || paused != ctx->bg->radio_paused) {
+        if (active != ctx->bg->radio_playing || paused != ctx->bg->radio_paused ||
+            (active && snap.playing_name[0] &&
+             strncmp(ctx->bg->radio_station, snap.playing_name,
+                     sizeof(ctx->bg->radio_station) - 1u) != 0)) {
             mp_bg_radio_set(ctx->bg, active, paused, snap.playing_name);
         }
         s_was_playing = active || paused;

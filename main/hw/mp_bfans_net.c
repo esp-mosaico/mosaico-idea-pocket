@@ -17,6 +17,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include <strings.h>
@@ -89,7 +90,19 @@ static const char *skip_value(const char *p, unsigned depth, fields_t *fields, b
         if (!strncmp(p, "false", 5)) return p + 5;
         if (*p == '-') ++p;
         if (*p < '0' || *p > '9') return NULL;
-        return *p == '0' ? p + 1 : p + strspn(p, "0123456789");
+        p = (*p == '0') ? (p + 1) : (p + strspn(p, "0123456789"));
+        if (*p == '.') {
+            ++p;
+            if (*p < '0' || *p > '9') return NULL;
+            p += strspn(p, "0123456789");
+        }
+        if (*p == 'e' || *p == 'E') {
+            ++p;
+            if (*p == '+' || *p == '-') ++p;
+            if (*p < '0' || *p > '9') return NULL;
+            p += strspn(p, "0123456789");
+        }
+        return p;
     }
     char end = *p == '{' ? '}' : ']';
     p = skip_space(p + 1);
@@ -364,8 +377,12 @@ static void run_job(fans_job_t *job)
     } else if (atomic_load(&s_phase) == RUNNING) {
         int http = fetch(job);
         uint64_t count = 0;
-        result->status = job->overflow || memchr(job->body, 0, job->used) ? MP_FANS_INVALID
-                       : mp_fans_parse(job->body, http, log->uid, &count);
+        if (http == 412 || http == 429 || http == 403) {
+            result->status = MP_FANS_LIMITED;
+        } else {
+            result->status = job->overflow || memchr(job->body, 0, job->used) ? MP_FANS_INVALID
+                           : mp_fans_parse(job->body, http, log->uid, &count);
+        }
         if (result->status == MP_FANS_LIVE) {
             time_t now = time(NULL);
             uint64_t seconds = now >= (time_t)CLOCK_FLOOR ? (uint64_t)now : job->server_time;
@@ -407,7 +424,7 @@ static void run_job(fans_job_t *job)
 static void worker(void *job)
 {
     run_job(job);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 #else
 static void *worker(void *job)
@@ -435,7 +452,8 @@ bool mp_fans_request(unsigned slot, const mp_fans_log_t *log, mp_fans_job_kind_t
         job->result.log = *log;
         job->result.kind = kind;
 #ifdef ESP_PLATFORM
-        if (xTaskCreatePinnedToCore(worker, "mp_fans", 8192, job, 3, NULL, 0) == pdPASS) return true;
+        if (xTaskCreatePinnedToCoreWithCaps(worker, "mp_fans", 8192, job, 3, NULL, 0,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) return true;
 #else
         pthread_t tid;
         if (pthread_create(&tid, NULL, worker, job) == 0) {

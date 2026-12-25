@@ -404,7 +404,9 @@ static void on_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
         mp_transfer_http_poll();
         mp_transfer_http_get_status(&st->http_st);
         if (st->http_st.running) {
-            if (st->http_st.ap_active && st->web_show_wifi_qr && st->http_st.ap_ssid[0]) {
+            if (st->http_st.ap_active && !st->http_st.ap_ssid[0]) {
+                st->qr_size = 0;
+            } else if (st->http_st.ap_active && st->web_show_wifi_qr && st->http_st.ap_ssid[0]) {
                 char wqr[128];
                 snprintf(wqr, sizeof(wqr), "WIFI:T:WPA;S:%s;P:%s;;",
                          st->http_st.ap_ssid, st->http_st.ap_pass);
@@ -412,6 +414,8 @@ static void on_tick(mp_ctx_t *ctx, void *state, uint32_t dt_ms)
             } else {
                 ensure_qr(st, st->http_st.ap_active ? "http://192.168.4.1/" : st->http_st.qr_url);
             }
+        } else {
+            st->qr_size = 0;
         }
         if (uc_web_consume(st, en)) {
             advance_after_vote_check(ctx, st);
@@ -515,7 +519,8 @@ static void on_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             enter_espnow_mode(st, false, en);
             if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         } else if (hit == UC_HIT_MENU_WEB) {
-            enter_web_mode(ctx, st, true);
+            bool online = ctx->sensors && ctx->sensors->wifi_online;
+            enter_web_mode(ctx, st, !online);
             if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
         }
         return;
@@ -580,6 +585,7 @@ static void on_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
                 st->qr_size = 0;
                 if (ctx->haptic) ctx->haptic(ctx, MP_HAPTIC_TICK);
             } else if (mp_box_hit(UC_BOX_WEB_START, x, y)) {
+                (void)uc_web_consume(st, en);
                 start_match(ctx, st);
             }
         }
@@ -663,6 +669,7 @@ static void on_input(mp_ctx_t *ctx, void *state, const mp_input_evt_t *ev)
             return;
         }
         if (hit == UC_HIT_VOTE_TALLY && is_host && st->mode != UC_MODE_PASS) {
+            if (st->mode == UC_MODE_WEB) (void)uc_web_consume(st, en);
             if (uc_game_tally(&st->g, st->prefs.speak_sec)) {
                 if (st->g.phase == UC_PH_RESULT) {
                     record_win_once(ctx, st);

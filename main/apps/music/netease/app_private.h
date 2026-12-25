@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define NCM_QR_MAX_SIZE   200
+#define NCM_QR_MAX_SIZE   185
 #define NCM_QR_STRIDE     ((NCM_QR_MAX_SIZE + 7) / 8)
 
 /* NetEase crimson + Vibe obsidian + Mosaico #FF4C01 turntable tokens */

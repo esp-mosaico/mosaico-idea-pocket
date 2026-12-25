@@ -21,6 +21,7 @@
 #include "mp_jpeg_enc.h"
 #include "mp_lunar.h"
 #include "mp_market_net.h"
+#include "mp_netease_net.h"
 #include "mp_theme.h"
 #include "mp_mcp_tools.h"
 #include "mp_music_theory.h"
@@ -2159,8 +2160,9 @@ static void test_multitasking(void)
     mp_shell_pointer(sh, false, 36, 241, 311);
     assert(!sh->cc_open);
 
-    assert(MP_MCP_TOOL_COUNT == 7);
+    assert(MP_MCP_TOOL_COUNT == 8);
     assert(!strcmp(mp_mcp_tool_name(MP_MCP_TOOL_CAMERA_VISION), "self.camera.take_photo"));
+    assert(!strcmp(mp_mcp_tool_name(MP_MCP_TOOL_PLAY_MUSIC), "self.music.play_song"));
     assert(!strcmp(mp_mcp_tool_name(MP_MCP_TOOL_APP_ACTION), "pocket.app_action"));
     mp_mcp_cmd_t cmd = {.tool=MP_MCP_TOOL_OPEN_APP, .arg_str="calc"};
     mp_mcp_reply_t r;
@@ -2432,6 +2434,10 @@ static void test_xiaozhi_binding_qr_and_no_wifi_clutter(void)
     assert(strcmp(url, "https://xiaozhi.me/console/agents") == 0);
     mp_ui_xiaozhi_bind_url("Visit https://custom.example/bind now", url, sizeof(url));
     assert(strcmp(url, "https://custom.example/bind") == 0);
+    mp_ui_xiaozhi_bind_url("请访问https://xiaozhi.me/console，输入验证码", url, sizeof(url));
+    assert(strcmp(url, "https://xiaozhi.me/console") == 0);
+    mp_ui_xiaozhi_bind_url("Open (https://xiaozhi.me/bind).", url, sizeof(url));
+    assert(strcmp(url, "https://xiaozhi.me/bind") == 0);
 
     /* 2. Online + BIND_REQUIRED renders real high-contrast QR inline (both white + dark modules) */
     sh->sensors.wifi_online = true;
@@ -2573,6 +2579,8 @@ static void test_w4_bugfixes_and_upgrades(void)
     uint32_t t = 10000u;
 
     /* A1 + A2: NetEase volume drag must NOT trigger track-skip swipe, and list drag coasts without ±180 jump */
+    mp_netease_net_init(&sh->audio);
+    mp_netease_net_sim_set_login(true, "Tester");
     mp_shell_open_app(sh, MP_ID_NETEASE, 0u);
     mp_shell_render(sh, &fb);
     /* Tap top-right speaker icon (436, 38) to open volume rail */
@@ -2597,6 +2605,7 @@ static void test_w4_bugfixes_and_upgrades(void)
     mp_shell_pointer(sh, false, 240, 220, t += 20u);
     mp_shell_tick(sh, t += 20u, 20u);
     mp_shell_render(sh, &fb);
+    mp_netease_net_logout();
 
     /* A3: Light mode 2 (Ambient) horizontal hue drag must NOT switch scene & reset hue on release */
     mp_shell_open_app(sh, MP_APP_LIGHT, 2u);

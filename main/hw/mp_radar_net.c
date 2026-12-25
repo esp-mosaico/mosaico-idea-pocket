@@ -38,7 +38,7 @@ extern char **environ;
 #endif
 
 #define RD_PI_D            3.14159265358979323846
-#define RD_RX_CAP          (64u * 1024u)
+#define RD_RX_CAP          (256u * 1024u)
 #define RD_URL_CAP         384u
 #define RD_REFRESH_MS      15000u
 #define RD_STALE_MS        60000u
@@ -399,6 +399,11 @@ static bool parse_adsb_entry(const char *b, const char *e, double c_lat, double 
     double lat = 0.0, lon = 0.0, val = 0.0;
     if (!json_number(b, e, "lat", &lat) || !json_number(b, e, "lon", &lon)) return false;
     if (!valid_latlon(lat, lon)) return false;
+    char baro_str[12] = {0};
+    if (json_string(b, e, "alt_baro", baro_str, sizeof(baro_str)) &&
+        !strcmp(baro_str, "ground")) {
+        return false;
+    }
     double alt = 0.0;
     if (!json_number(b, e, "alt_baro", &alt) && !json_number(b, e, "alt_geom", &alt)) return false;
     if (alt <= 0.0) return false;
@@ -518,6 +523,7 @@ static float s_req_lon = 0.0f;
 static uint16_t s_req_radius = 65u;
 static uint32_t s_last_try_ms = 0u;
 static bool s_worker_running = false;
+static uint32_t s_fr24_skip_until_ms = 0u;
 static _Atomic uint32_t s_gen = 0u;
 static uint32_t s_worker_gen = 0u;
 
@@ -586,9 +592,10 @@ static esp_err_t rd_http_evt(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-static size_t rd_fetch(const char *url, bool fr24_headers, char *buf, size_t cap)
+static size_t rd_fetch(const char *url, bool fr24_headers, char *buf, size_t cap, int *out_status)
 {
     buf[0] = '\0';
+    if (out_status) *out_status = 0;
     rd_rx_t rx = { .buf = buf, .cap = cap };
     esp_http_client_config_t cfg = {
         .url = url,
@@ -612,9 +619,11 @@ static size_t rd_fetch(const char *url, bool fr24_headers, char *buf, size_t cap
     }
     esp_err_t err = esp_http_client_perform(client);
     int code = esp_http_client_get_status_code(client);
+    if (out_status) *out_status = code;
     esp_http_client_cleanup(client);
     if (err != ESP_OK || code != 200 || rx.overflow) {
-        ESP_LOGW("mp_radar", "GET failed err=%d code=%d len=%u", (int)err, code, (unsigned)rx.len);
+        ESP_LOGW("mp_radar", "GET failed url=%.48s err=%d code=%d len=%u",
+                 url, (int)err, code, (unsigned)rx.len);
         return 0u;
     }
     return rx.len;
@@ -636,8 +645,9 @@ static bool rd_host_offline(void)
     return false;
 }
 
-static size_t rd_fetch(const char *url, bool fr24_headers, char *buf, size_t cap)
+static size_t rd_fetch(const char *url, bool fr24_headers, char *buf, size_t cap, int *out_status)
 {
+    if (out_status) *out_status = 0;
     if (rd_host_offline() || rd_cancelled()) return 0u;
     buf[0] = '\0';
     int pfd[2] = {-1, -1};
@@ -753,7 +763,7 @@ static void rd_run_worker(void)
         rd_unlock();
 
         if (radius < 15u) radius = 15u;
-        if (radius > 80u) radius = 80u;
+        if (radius > 125u) radius = 125u;
         double lat_span = (double)radius / 60.0;
         double cos_lat = cos(clamp_d(lat, -78.0, 78.0) * RD_PI_D / 180.0);
         if (cos_lat < 0.2) cos_lat = 0.2;
@@ -767,31 +777,51 @@ static void rd_run_worker(void)
         bool ok = false;
         int64_t now_utc = (int64_t)time(NULL);
 
-        /* Primary: Flightradar24 public feed (1 retry on transient edge drop). */
+        /* Primary: Flightradar24 public feed (skip futile retries on WAF 403). */
+        uint32_t t_now = rd_now_ms();
+        bool skip_fr24 = (s_fr24_skip_until_ms != 0u && (int32_t)(t_now - s_fr24_skip_until_ms) < 0);
         int un = snprintf(url, sizeof(url),
             "https://data-cloud.flightradar24.com/zones/fcgi/feed.js"
             "?bounds=%.4f,%.4f,%.4f,%.4f&faa=1&satellite=1&mlat=1&flarm=1"
             "&adsb=1&gnd=0&air=1&vehicles=0&estimated=0&maxage=300&limit=64",
             north, south, west, east);
-        if (un > 0 && (size_t)un < sizeof(url)) {
+        if (!skip_fr24 && un > 0 && (size_t)un < sizeof(url)) {
             for (int attempt = 0; attempt < 2 && !ok && !rd_cancelled(); ++attempt) {
                 if (attempt > 0) rd_sleep_ms(250u);
-                size_t n = rd_fetch(url, true, rx, RD_RX_CAP);
+                int status = 0;
+                size_t n = rd_fetch(url, true, rx, RD_RX_CAP, &status);
                 if (n > 0u && !rd_cancelled()) {
                     ok = mp_radar_parse_fr24(rx, n, lat, lon, (double)radius, now_utc, next);
+                } else if (status == 403 || status == 429) {
+                    s_fr24_skip_until_ms = rd_now_ms() + 300000u;
+                    break;
                 }
             }
         }
 
-        /* Fallback: adsb.fi public opendata v3 API. */
+        /* Fallback 1: adsb.fi public opendata v3 API. */
         if (!ok && !rd_cancelled()) {
             un = snprintf(url, sizeof(url),
                 "https://opendata.adsb.fi/api/v3/lat/%.4f/lon/%.4f/dist/%u",
                 lat, lon, (unsigned)radius);
             if (un > 0 && (size_t)un < sizeof(url)) {
-                size_t n = rd_fetch(url, false, rx, RD_RX_CAP);
+                size_t n = rd_fetch(url, false, rx, RD_RX_CAP, NULL);
                 if (n > 0u && !rd_cancelled()) {
                     ok = mp_radar_parse_adsb(rx, n, lat, lon, (double)radius, next);
+                }
+            }
+        }
+
+        /* Fallback 2: adsb.lol public v2 point API (same "ac" schema, no rate-limit/WAF block). */
+        if (!ok && !rd_cancelled()) {
+            un = snprintf(url, sizeof(url),
+                "https://api.adsb.lol/v2/point/%.4f/%.4f/%u",
+                lat, lon, (unsigned)radius);
+            if (un > 0 && (size_t)un < sizeof(url)) {
+                size_t n = rd_fetch(url, false, rx, RD_RX_CAP, NULL);
+                if (n > 0u && !rd_cancelled()) {
+                    ok = mp_radar_parse_adsb(rx, n, lat, lon, (double)radius, next);
+                    if (ok) snprintf(next->provider, sizeof(next->provider), "ADSB.LOL");
                 }
             }
         }
@@ -884,6 +914,7 @@ bool mp_radar_net_request(float lat, float lon, uint16_t radius_nm, bool wifi_on
                   s_snap.state == MP_RADAR_NET_LOADING) &&
                  (fabsf(s_snap.center_lat - lat) > 0.05f || fabsf(s_snap.center_lon - lon) > 0.05f);
     if (moved) {
+        atomic_fetch_add_explicit(&s_gen, 1u, memory_order_release);
         uint32_t seq = s_snap.seq + 1u;
         memset(&s_snap, 0, sizeof(s_snap));
         s_snap.seq = seq;

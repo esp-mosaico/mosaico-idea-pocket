@@ -37,6 +37,24 @@ static inline size_t mp_json_escape(char *dst, size_t cap, const char *src)
     return o;
 }
 
+static inline bool mp_json_quote_escaped(const char *start, const char *p)
+{
+    size_t bs = 0u;
+    while (p > start && p[-1] == '\\') {
+        ++bs;
+        --p;
+    }
+    return (bs & 1u) != 0u;
+}
+
+static inline int mp_json_hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 static inline const char *mp_json_find_val(const char *json, const char *key)
 {
     if (!json || !key || !key[0]) return NULL;
@@ -44,7 +62,7 @@ static inline const char *mp_json_find_val(const char *json, const char *key)
     const char *p = json;
     bool in_str = false;
     while (*p) {
-        if (*p == '"' && (p == json || p[-1] != '\\')) {
+        if (*p == '"' && !mp_json_quote_escaped(json, p)) {
             if (!in_str) {
                 if (strncmp(p + 1, key, klen) == 0 && p[1 + klen] == '"') {
                     const char *q = p + 2 + klen;
@@ -71,17 +89,49 @@ static inline bool mp_json_get_str(const char *json, const char *key, char *dst,
     ++v;
     size_t o = 0u;
     while (*v && *v != '"') {
-        char ch = *v++;
+        unsigned char ch = (unsigned char)*v++;
         if (ch == '\\' && *v) {
             char e = *v++;
+            if (e == 'u' && v[0] && v[1] && v[2] && v[3]) {
+                int h0 = mp_json_hex_digit(v[0]), h1 = mp_json_hex_digit(v[1]);
+                int h2 = mp_json_hex_digit(v[2]), h3 = mp_json_hex_digit(v[3]);
+                if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
+                    uint32_t cp = (uint32_t)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+                    v += 4;
+                    if (cp < 0x80u) {
+                        if (o + 1u < cap) dst[o++] = (char)cp;
+                    } else if (cp < 0x800u) {
+                        if (o + 2u < cap) {
+                            dst[o++] = (char)(0xc0u | (cp >> 6));
+                            dst[o++] = (char)(0x80u | (cp & 0x3fu));
+                        }
+                    } else if (cp < 0xd800u || cp > 0xdfffu) {
+                        if (o + 3u < cap) {
+                            dst[o++] = (char)(0xe0u | (cp >> 12));
+                            dst[o++] = (char)(0x80u | ((cp >> 6) & 0x3fu));
+                            dst[o++] = (char)(0x80u | (cp & 0x3fu));
+                        }
+                    }
+                    continue;
+                }
+            }
             if (e == 'n') ch = '\n';
             else if (e == 'r') ch = '\r';
             else if (e == 't') ch = '\t';
-            else ch = e;
+            else ch = (unsigned char)e;
         }
-        if (o + 1u < cap) dst[o++] = ch;
+        if (o + 1u < cap) dst[o++] = (char)ch;
     }
     if (*v != '"') return false;
+    while (o > 0u && ((unsigned char)dst[o - 1u] & 0xc0u) == 0x80u) {
+        size_t s = o - 1u;
+        while (s > 0u && ((unsigned char)dst[s] & 0xc0u) == 0x80u) --s;
+        unsigned char lead = (unsigned char)dst[s];
+        size_t want = lead < 0x80u ? 1u : (lead < 0xe0u ? 2u : (lead < 0xf0u ? 3u : 4u));
+        if (o - s == want) break;
+        o = s;
+    }
+    if (o > 0u && (unsigned char)dst[o - 1u] >= 0xc0u) --o;
     dst[o] = '\0';
     return true;
 }

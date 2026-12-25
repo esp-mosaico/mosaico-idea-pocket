@@ -2,6 +2,7 @@
 #include "app_private.h"
 #include "mp_audio.h"
 #include "mp_bg.h"
+#include "mp_netease_net.h"
 #include "mp_radio_net.h"
 #include "mp_shell.h"
 #include "mp_storage_nand.h"
@@ -59,10 +60,62 @@ int main(void)
     assert(strcmp(out[0].name, "LoFi FM") == 0 && out[0].bitrate == 128u);
     assert(strcmp(out[1].name, "Jazz 24") == 0 && out[1].bitrate == 96u);
 
-    /* Streaming PCM ring + resampler + underrun fade */
+    /* Content-Type filter & curated fallback catalog */
+    assert(mp_radio_content_type_supported(NULL));
+    assert(mp_radio_content_type_supported(""));
+    assert(mp_radio_content_type_supported("audio/mpeg"));
+    assert(mp_radio_content_type_supported("audio/mpeg; charset=utf-8"));
+    assert(mp_radio_content_type_supported("application/octet-stream"));
+    assert(!mp_radio_content_type_supported("text/html; charset=utf-8"));
+    assert(!mp_radio_content_type_supported("audio/aacp"));
+    assert(!mp_radio_content_type_supported("application/vnd.apple.mpegurl"));
+    for (uint8_t c = 0u; c < MP_RADIO_CAT_COUNT; ++c) {
+        mp_radio_station_t fb[8];
+        size_t fn = mp_radio_fill_fallback(c, fb, 8u);
+        assert(fn >= 3u);
+        for (size_t i = 0u; i < fn; ++i) {
+            assert(fb[i].name[0] != '\0' && mp_radio_url_allowed(fb[i].url));
+        }
+    }
+
+    /* Dead-station auto-skip candidate builder: wraps around, dedupes, preserves Favorites */
+    {
+        mp_radio_station_t cat[4] = {0};
+        snprintf(cat[0].name, sizeof(cat[0].name), "S0");
+        snprintf(cat[0].url,  sizeof(cat[0].url),  "http://s0.example.com/a.mp3");
+        snprintf(cat[1].name, sizeof(cat[1].name), "S1");
+        snprintf(cat[1].url,  sizeof(cat[1].url),  "http://s1.example.com/a.mp3");
+        snprintf(cat[2].name, sizeof(cat[2].name), "S1Dup");
+        snprintf(cat[2].url,  sizeof(cat[2].url),  "http://s1.example.com/a.mp3");
+        snprintf(cat[3].name, sizeof(cat[3].name), "S3");
+        snprintf(cat[3].url,  sizeof(cat[3].url),  "http://s3.example.com/a.mp3");
+        mp_radio_station_t cands[3];
+        size_t cn = mp_radio_build_candidates(&cat[0], cat, 4u, cands, 3u);
+        assert(cn == 3u);
+        assert(strcmp(cands[0].url, cat[0].url) == 0);
+        assert(strcmp(cands[1].url, cat[1].url) == 0);
+        assert(strcmp(cands[2].url, cat[3].url) == 0); /* skipped dup cat[2] */
+        /* Wrap-around from last element */
+        cn = mp_radio_build_candidates(&cat[3], cat, 4u, cands, 3u);
+        assert(cn == 3u && strcmp(cands[0].url, cat[3].url) == 0 &&
+               strcmp(cands[1].url, cat[0].url) == 0 && strcmp(cands[2].url, cat[1].url) == 0);
+        /* Favorite not in catalog never jumps to unrelated catalog stations */
+        mp_radio_station_t fav = {0};
+        snprintf(fav.name, sizeof(fav.name), "MyFav");
+        snprintf(fav.url, sizeof(fav.url), "https://fav.example.com/live.mp3");
+        cn = mp_radio_build_candidates(&fav, cat, 4u, cands, 3u);
+        assert(cn == 1u && strcmp(cands[0].url, fav.url) == 0);
+    }
+
+    /* Streaming PCM ring + resampler + underrun fade + cross-stop ownership safety */
     mp_audio_t au;
     mp_audio_init(&au);
+    mp_netease_net_init(&au);
+    mp_radio_net_init(&au);
     assert(mp_audio_stream_open(&au, 4096u, 640u));
+    /* Neither NetEase nor Radio owns this stream; stopping either must NOT close it! */
+    mp_netease_net_stop_play();
+    mp_radio_net_stop_play();
     int16_t src48[480 * 2]; /* 10 ms stereo 48 kHz -> ~160 samples mono 16 kHz */
     for (int i = 0; i < 480; ++i) { src48[i * 2] = 10000; src48[i * 2 + 1] = 10000; }
     for (int k = 0; k < 5; ++k) {
@@ -75,6 +128,8 @@ int main(void)
     mp_audio_stream_set_paused(&au, true);
     assert(!mp_audio_stream_is_playing(&au));
     mp_audio_stream_close(&au);
+    mp_radio_net_stop();
+    mp_netease_net_stop();
     mp_audio_deinit(&au);
 
     /* Mutual exclusion between noise and radio in mp_bg */

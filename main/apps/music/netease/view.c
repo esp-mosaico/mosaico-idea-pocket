@@ -1049,7 +1049,10 @@ static void render_list(mp_ctx_t *ctx, const ncm_state_t *st, mp_canvas_t *fb)
     }
 
     /* Tracks inside selected playlist */
-    const char *hdr = sp->source_name[0] ? sp->source_name : (en ? "Tracks" : "歌曲列表");
+    const char *hdr = (sp->active_playlist >= 0 && sp->active_playlist < (int)st->playlist_count &&
+                       st->playlists[sp->active_playlist].name[0])
+                          ? st->playlists[sp->active_playlist].name
+                          : (sp->source_name[0] ? sp->source_name : (en ? "Tracks" : "歌曲列表"));
     if (sp->loading_tracks) {
         draw_vibe_header_chrome(fb, st, hdr, en ? "Lists" : "歌单", NCM_C_RED_ACT);
         mp_font_draw_aligned(fb, MP_FONT_BODY, 32, 224, 416, MP_ALIGN_CENTER,
@@ -1112,21 +1115,11 @@ static void render_list(mp_ctx_t *ctx, const ncm_state_t *st, mp_canvas_t *fb)
 
 static void draw_qr_card(mp_canvas_t *fb, const ncm_state_t *st, int top_y)
 {
-    const int card = 224;
+    /* Match bt-speaker pure white R18 card (185px v6 QR = 41x41 @ 4px/mod, zero corner clutter). */
+    const int card = 220;
     const int x0 = (MP_LCD_W - card) / 2;
 
-    /* NetEase crimson accent corner pips framing the outer perimeter */
-    int ox0 = x0 - 6, oy0 = top_y - 6, ox1 = x0 + card + 6, oy1 = top_y + card + 6;
-    mp_gfx_line(fb, (float)ox0, (float)oy0, (float)(ox0 + 18), (float)oy0, 2.5f, NCM_C_RED, 255u);
-    mp_gfx_line(fb, (float)ox0, (float)oy0, (float)ox0, (float)(oy0 + 18), 2.5f, NCM_C_RED, 255u);
-    mp_gfx_line(fb, (float)ox1, (float)oy0, (float)(ox1 - 18), (float)oy0, 2.5f, NCM_C_RED, 255u);
-    mp_gfx_line(fb, (float)ox1, (float)oy0, (float)ox1, (float)(oy0 + 18), 2.5f, NCM_C_RED, 255u);
-    mp_gfx_line(fb, (float)ox0, (float)oy1, (float)(ox0 + 18), (float)oy1, 2.5f, NCM_C_RED, 255u);
-    mp_gfx_line(fb, (float)ox0, (float)oy1, (float)ox0, (float)(oy1 - 18), 2.5f, NCM_C_RED, 255u);
-    mp_gfx_line(fb, (float)ox1, (float)oy1, (float)(ox1 - 18), (float)oy1, 2.5f, NCM_C_RED, 255u);
-    mp_gfx_line(fb, (float)ox1, (float)oy1, (float)ox1, (float)(oy1 - 18), 2.5f, NCM_C_RED, 255u);
-
-    mp_gfx_fill_round_rect(fb, x0, top_y, card, card, 22, MP_C_WHITE);
+    mp_gfx_fill_round_rect(fb, x0, top_y, card, card, 18, MP_C_WHITE);
     if (!st->qr_size || !fb->pixels) return;
 
     int qx = x0 + (card - st->qr_size) / 2;

@@ -2,6 +2,7 @@
 #include "app_private.h"
 #include "mp_audio.h"
 #include "mp_bg.h"
+#include "mp_mcp_tools.h"
 #include "mp_netease_crypto.h"
 #include "mp_netease_net.h"
 #include "mp_netease_parse.h"
@@ -56,12 +57,22 @@ static void test_crypto_vectors(void)
 
 static void test_parsers_and_lyrics(void)
 {
-    /* Cookie extraction */
-    char mu[128], cs[64];
+    /* Cookie extraction (standard, comma-folded, and long modern MUSIC_U > 420 bytes) */
+    char mu[640], cs[64];
     assert(mp_ncm_extract_cookie_key("MUSIC_U=abc123XYZ; Max-Age=1296000; Path=/", "MUSIC_U", mu, sizeof(mu)));
     assert(strcmp(mu, "abc123XYZ") == 0);
     assert(mp_ncm_extract_cookie_key("foo=1; __csrf=deadbeef; Path=/", "__csrf", cs, sizeof(cs)));
     assert(strcmp(cs, "deadbeef") == 0);
+    assert(mp_ncm_extract_cookie_key("NMTID=aaa,MUSIC_U=folded999, __csrf=cafe01; Path=/", "MUSIC_U", mu, sizeof(mu)));
+    assert(strcmp(mu, "folded999") == 0);
+    assert(mp_ncm_extract_cookie_key("NMTID=aaa,MUSIC_U=folded999, __csrf=cafe01; Path=/", "__csrf", cs, sizeof(cs)));
+    assert(strcmp(cs, "cafe01") == 0);
+    char big_hdr[600];
+    memcpy(big_hdr, "MUSIC_U=", 8u);
+    memset(big_hdr + 8u, 'A', 500u);
+    memcpy(big_hdr + 508u, "; Path=/", 9u);
+    assert(mp_ncm_extract_cookie_key(big_hdr, "MUSIC_U", mu, sizeof(mu)));
+    assert(strlen(mu) == 500u);
 
     /* Stream URL SSRF validation */
     assert(mp_ncm_validate_stream_url("https://m701.music.126.net/song.mp3", true));
@@ -80,6 +91,8 @@ static void test_parsers_and_lyrics(void)
     const char *j_p802 = "{\"code\":802,\"nickname\":\"MosaicoFan\"}";
     assert(mp_ncm_parse_qr_poll(j_p802, strlen(j_p802), nick, sizeof(nick)) == 802);
     assert(strcmp(nick, "MosaicoFan") == 0);
+    const char *j_p462 = "{\"code\":-462,\"message\":\"verify\"}";
+    assert(mp_ncm_parse_qr_poll(j_p462, strlen(j_p462), nick, sizeof(nick)) == -462);
     const char *j_acc = "{\"code\":200,\"profile\":{\"userId\":123456,\"nickname\":\"Alice\"}}";
     assert(mp_ncm_parse_account(j_acc, strlen(j_acc), nick, sizeof(nick), &uid));
     assert(uid == 123456ULL && strcmp(nick, "Alice") == 0);
@@ -159,11 +172,13 @@ int main(void)
     assert(mp_app_resolve_alias("网易云音乐", &id, NULL) && id == MP_ID_NETEASE);
     assert(mp_app_resolve_alias("听歌", &id, NULL) && id == MP_ID_NETEASE);
 
-    /* Open app, verify default public charts + photorealistic vinyl/tonearm assets inflated */
+    /* Open app while logged out -> lands directly on QR login; Back exits cleanly */
     mp_shell_open_app(sh, MP_ID_NETEASE, 0);
     ncm_state_t *ns = (ncm_state_t *)sh->app_arena;
+    assert(ns->tab == NCM_TAB_LOGIN);
     assert(ns->playlist_count == MP_NCM_CHART_COUNT);
     assert(ns->assets.raw_buf != NULL && ns->assets.vinyl_rgb565 != NULL && ns->assets.tonearm_rgb565 != NULL);
+    assert(!mp_app_netease.on_back(&sh->ctx, ns));
 
     /* Simulate QR ready -> QR bitmap renders */
     mp_netease_net_sim_set_qr(MP_NCM_QR_WAIT_SCAN, "https://music.163.com/login?codekey=abc123", "");
@@ -174,13 +189,20 @@ int main(void)
     mp_shell_tick(sh, 1000, 50);
     assert(ns->qr_size == NCM_QR_MAX_SIZE);
 
-    /* Simulate login + playing + Control Center task mutual exclusion */
+    /* Simulate login -> auto-switches straight to Player so user can play immediately */
     mp_netease_net_sim_set_login(true, "Alice");
     mp_ncm_track_t tr = {.id = 1001ULL, .duration_ms = 200000u, .title = "晴天", .artist = "周杰伦"};
     mp_netease_net_sim_set_tracks(&tr, 1u, "我喜欢的音乐");
     mp_netease_net_sim_set_playing("晴天", "周杰伦", "故事的小黄花", 15000u, 200000u, false);
     mp_shell_tick(sh, 1050, 50);
+    assert(ns->tab == NCM_TAB_PLAYER);
     assert(sh->bg.ncm_playing && strcmp(sh->bg.ncm_title, "晴天") == 0);
+
+    /* Re-entering while already logged in lands directly on Player (not QR Login) */
+    mp_shell_go_home(sh);
+    mp_shell_open_app(sh, MP_ID_NETEASE, 0);
+    assert(ns->tab == NCM_TAB_PLAYER);
+    mp_shell_tick(sh, 1080, 30);
 
     /* Starting white noise pauses NetEase */
     mp_bg_noise_start(&sh->bg, 15u);
@@ -262,10 +284,63 @@ int main(void)
     ns->tab = NCM_TAB_LOGIN;
     ncm_render(&sh->ctx, ns, &fb);
 
-    /* Logout clears session & cover; render logged-out QR view */
+    /* Direct voice-transcript fast-path intercepts explicit song commands immediately
+     * (prevents XiaoZhi cloud search_music hijacking) while keeping questions/negations on LLM */
+    mp_shell_go_home(sh);
+    mp_shell_on_voice_event(sh, 4, NULL, 7200);
+    mp_shell_on_voice_event(sh, 7, "消愁是谁唱的", 7202);
+    assert(sh->voice_overlay_open && sh->view == MP_SHELL_HOME);
+    mp_shell_on_voice_event(sh, 7, "不要放晴天", 7204);
+    assert(sh->voice_overlay_open && sh->view == MP_SHELL_HOME);
+    mp_shell_on_voice_event(sh, 7, "播放白噪音", 7206);
+    assert(sh->voice_overlay_open && sh->view == MP_SHELL_HOME);
+    mp_shell_on_voice_event(sh, 7, "播放毛不易的消愁", 7208);
+    assert(!sh->voice_overlay_open && sh->voice_cancelled && sh->active_app == MP_ID_NETEASE && ns->tab == NCM_TAB_PLAYER);
+    mp_shell_on_voice_event(sh, 4, NULL, 7209);
+    mp_shell_on_voice_event(sh, 7, "播放电台", 7210);
+    assert(!sh->voice_overlay_open && sh->active_app == MP_ID_RADIO);
+
+    /* Conversational voice turn keeps overlay open & executes MCP play_song/app_action cleanly */
+    mp_shell_go_home(sh);
+    mp_shell_on_voice_event(sh, 4, NULL, 7215);
+    mp_shell_on_voice_event(sh, 7, "帮我放一首适合下雨天听的歌", 7220);
+    mp_shell_on_voice_event(sh, 5, NULL, 7230);
+    assert(sh->voice_overlay_open && !sh->system_covered);
+    mp_mcp_cmd_t mcmd = {.tool = MP_MCP_TOOL_APP_ACTION, .app = "网易云音乐", .action = "search", .arg_str2 = "毛不易 消愁"};
+    mp_mcp_reply_t mrep;
+    mp_mcp_execute_on_owner(&sh->ctx, &mcmd, &mrep);
+    assert(mrep.ok && strstr(mrep.json, "\"ok\":true") != NULL && sh->active_app == MP_ID_NETEASE && ns->tab == NCM_TAB_PLAYER);
+    /* Pause is idempotent (calling twice never accidentally resumes) */
+    mcmd = (mp_mcp_cmd_t){.tool = MP_MCP_TOOL_APP_ACTION, .app = "netease", .action = "pause"};
+    mp_mcp_execute_on_owner(&sh->ctx, &mcmd, &mrep);
+    assert(mrep.ok && strstr(mrep.json, "\"paused\":true") != NULL);
+    mp_mcp_execute_on_owner(&sh->ctx, &mcmd, &mrep);
+    assert(mrep.ok && strstr(mrep.json, "\"paused\":true") != NULL);
+    mcmd = (mp_mcp_cmd_t){.tool = MP_MCP_TOOL_APP_ACTION, .app = "netease", .action = "unpause"};
+    mp_mcp_execute_on_owner(&sh->ctx, &mcmd, &mrep);
+    assert(mrep.ok && strstr(mrep.json, "\"paused\":false") != NULL);
+    /* Direct XiaoZhi MCP radio play/stop from active voice turn */
+    mcmd = (mp_mcp_cmd_t){.tool = MP_MCP_TOOL_APP_ACTION, .app = "收音机", .action = "play"};
+    mp_mcp_execute_on_owner(&sh->ctx, &mcmd, &mrep);
+    assert(mrep.ok && sh->active_app == MP_ID_RADIO);
+    mcmd = (mp_mcp_cmd_t){.tool = MP_MCP_TOOL_APP_ACTION, .app = "radio", .action = "stop"};
+    mp_mcp_execute_on_owner(&sh->ctx, &mcmd, &mrep);
+    assert(mrep.ok);
+    /* Top-level self.music.play_song MCP tool wins over XiaoZhi cloud search_music */
+    mcmd = (mp_mcp_cmd_t){.tool = MP_MCP_TOOL_PLAY_MUSIC, .action = "play", .arg_str2 = "晴天"};
+    mp_mcp_execute_on_owner(&sh->ctx, &mcmd, &mrep);
+    assert(mrep.ok && strstr(mrep.json, "\"ok\":true") != NULL && sh->active_app == MP_ID_NETEASE);
+    mp_shell_on_voice_event(sh, 6, NULL, 7250);
+    mp_shell_on_voice_event(sh, 3, NULL, 7270);
+    assert(mp_mcp_catalog_bytes() <= MP_MCP_CATALOG_BUDGET);
+
+    /* Logout clears session & cover; direct XiaoZhi MCP play returns login_required and opens QR */
     mp_netease_net_logout();
     mp_shell_tick(sh, 7300, 50);
     assert(!ns->snap.logged_in && ns->cover_px == NULL);
+    mcmd = (mp_mcp_cmd_t){.tool = MP_MCP_TOOL_APP_ACTION, .app = "音乐", .action = "play", .arg_str2 = "晴天"};
+    mp_mcp_execute_on_owner(&sh->ctx, &mcmd, &mrep);
+    assert(mrep.ok && strstr(mrep.json, "login_required") != NULL && ns->tab == NCM_TAB_LOGIN);
     mp_netease_net_sim_set_qr(MP_NCM_QR_WAIT_SCAN, "https://music.163.com/login?codekey=xyz789", "");
     mp_shell_tick(sh, 7350, 50);
     ncm_render(&sh->ctx, ns, &fb);
@@ -280,6 +355,12 @@ int main(void)
     assert(fb_px[(NCM_CHIP_Y + 6) * 480 + NCM_CHIP_LX + 10] == NCM_C_VIBE_CARD);
     assert(fb_px[(NCM_TRANS_CY - 24) * 480 + 240] == MP_C_ORANGE ||
            fb_px[(NCM_TRANS_CY - 23) * 480 + 240] == MP_C_ORANGE);
+
+    /* Logged-out tap on Play routes directly to QR login */
+    mp_input_evt_t tap_play_out = {.type = MP_INP_TAP, .x = 240, .y = NCM_TRANS_CY, .now_ms = 7380};
+    mp_app_netease.on_input(&sh->ctx, ns, &tap_play_out);
+    assert(ns->tab == NCM_TAB_LOGIN);
+    ns->tab = NCM_TAB_PLAYER;
 
     /* Tapping bottom-left QR chip opens NCM_TAB_LOGIN */
     mp_input_evt_t tap_chip_l = {.type = MP_INP_TAP, .x = NCM_CHIP_LX + 40, .y = NCM_CHIP_Y + 17, .now_ms = 7400};
